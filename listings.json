@@ -2,6 +2,7 @@
   {
     "listing": "/index.html",
     "items": [
+      "/posts/better-or-just-lucky/index.html",
       "/posts/how-a-gpu-works/index.html",
       "/posts/differentiable-sampling/index.html"
     ]
