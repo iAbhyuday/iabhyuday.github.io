@@ -1,0 +1,11 @@
+/* Static two-panel plots: side by side on wide screens, stacked on phones, one image per theme */
+.plot-pair{margin:2.5rem 0 2.75rem}
+.plot-pair .plots{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem 2rem}
+.plot-pair img{width:100%;height:auto;display:block;margin:0}
+.plot-pair figcaption{margin-top:.75rem;max-width:44rem}
+body.quarto-light .plot-pair .on-dark, body:not(.quarto-light) .plot-pair .on-light{display:none}
+@media (max-width:760px){.plot-pair .plots{grid-template-columns:minmax(0,1fr)}}
+/* wide tables and equations scroll inside their own box, never the page */
+.table-scroll{overflow-x:auto;max-width:100%}
+@media (max-width:760px){mjx-container[display="true"]{overflow-x:auto;overflow-y:hidden;max-width:100%}}
+@media (max-width:760px){main.content .table-scroll table th, main.content .table-scroll table td{font-size:12.5px;padding-left:4px;padding-right:4px}}

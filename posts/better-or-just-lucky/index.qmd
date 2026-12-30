@@ -4,16 +4,19 @@ description: "A 3-point lead on a benchmark can be pure noise. Here's how to tel
 date: "2026-12-30"
 author: "Abhyuday"
 categories: [evals, statistics, llm]
+image: thumbnail.png
 format:
   html:
-    css: ../../assets/blog-components.css
+    css:
+      - ../../assets/blog-components.css
+      - plots.css
 ---
 
 A new model release lands in your feed. You scroll to the benchmark table, scan the **bold** numbers in each row, and see Model A beating Model B by 3.1 points on HumanEval and 2.7 points on MGSM, while losing by 2.5 points on MATH. Two out of three wins—so Model A is better, right?
 
-Almost everyone in ML reads eval tables this way, and almost nobody asks whether those 3 points are a real capability jump or a coin flip. In *"Adding Error Bars to Evals: A Statistical Approach to Language Model Evaluations"* ([arXiv:2411.00640](https://arxiv.org/abs/2411.00640)), Anthropic's Evan Miller shows that treating a benchmark as a deterministic scoreboard gets the answer backwards—and that a handful of classical statistical tools turns noisy eval tables into real experiments.
+Almost everyone in ML reads eval tables this way, and almost nobody asks whether those 3 points are a real capability jump or a coin flip. In *"Adding Error Bars to Evals: A Statistical Approach to Language Model Evaluations"* ([arXiv:2411.00640](https://arxiv.org/abs/2411.00640)), Anthropic's Evan Miller shows that treating a benchmark as a deterministic scoreboard can get the answer backwards—and that a handful of classical statistical tools turns noisy eval tables into real experiments.
 
-In this post, we'll open up that statistical framework one piece at a time: *what* each estimator measures, *why* naive shortcuts break, and *how* everything holds up when we test it from scratch—both analytically (six Monte Carlo suites) and empirically by evaluating **`Qwen3-0.6B`** and **`Qwen3-1.7B`** on three benchmarks: **RACE-H**, **DROP**, and **MGSM**.
+In this post, we'll open up that statistical framework one piece at a time: *what* each estimator measures, *why* naive shortcuts break, and *how* everything holds up when we test it from scratch—first in simulations where we know the right answer, then by evaluating **`Qwen3-0.6B`** and **`Qwen3-1.7B`** on three benchmarks: **RACE-H**, **DROP**, and **MGSM**.
 
 By the end, **clustered standard errors**, **variance decomposition**, **paired differences**, and **Minimum Detectable Effect** should feel concrete.
 
@@ -25,11 +28,13 @@ That single assumption changes what a benchmark score means. The average score $
 
 Take a fictional matchup (borrowed from the paper) between two models, **Galleon** and **Dreadnought**, across three real benchmarks:
 
+::: table-scroll
 | Benchmark | Questions ($n$) | Galleon | Dreadnought | Difference |
 |---|---:|---:|---:|---:|
-| MATH | 5,000 | **65.5%** | 63.0% | $+2.5\%$ |
-| HumanEval | 164 | 83.6% | **86.7%** | $-3.1\%$ |
-| MGSM | 2,500 | 75.3% | **78.0%** | $-2.7\%$ |
+| MATH | 5,000 | **65.5%** | 63.0% | +2.5% |
+| HumanEval | 164 | 83.6% | **86.7%** | −3.1% |
+| MGSM | 2,500 | 75.3% | **78.0%** | −2.7% |
+:::
 
 By leaderboard rules, Dreadnought wins two of three. Yet once you attach proper standard errors (which we'll build up over the next four sections), **the conclusion flips**: Galleon's $+2.5\%$ lead on MATH ($n = 5{,}000$) is statistically significant ($z = 3.57$), while Dreadnought's leads on HumanEval ($n = 164$) and MGSM ($250$ translated question clusters) are indistinguishable from noise.
 
@@ -39,21 +44,21 @@ By leaderboard rules, Dreadnought wins two of three. Yet once you attach proper 
 An eval is a printed exam drawn from an infinite question bank. A student's grade on today's 20-question quiz isn't their true mastery of the subject—it's a noisy reading of it. We'll keep this exam-bank picture through the rest of the post.
 :::
 
-## Our reproduction by the numbers
+## What we ran
 
-Before diving into the formulas, here is the map of what we built and measured to put these ideas to the test. We implemented the full library (`eval_stats.py`), verified all worked examples across six Monte Carlo suites (3,000–5,000 trials each), and ran **`Qwen/Qwen3-0.6B`** and **`Qwen/Qwen3-1.7B`** on **RACE-H** (all 3,498 test questions), **DROP** (1,328 questions across 80 complete passages), and **MGSM** (600 questions across 60 complete 10-language clusters).
+To put these ideas to the test, we ran both Qwen3 models on three benchmarks, always on whole groups of related questions:
 
-```{=html}
-<nav class="post-facts" aria-label="Reproduction by the numbers">
-  <div class="gsc-head">What we measured on Qwen3 (0.6B vs 1.7B)</div>
-  <div class="gsc-grid">
-    <a class="gsc-tile" href="#clustered-questions-why-naive-error-bars-collapse"><b>2.04×</b><span>MGSM cluster SE ratio (1.90× on DROP)</span><small>Clustered standard errors</small></a>
-    <a class="gsc-tile" href="#dont-touch-the-thermostat"><b>2.71×</b><span>variance inflation from T=0 greedy on RACE-H</span><small>Don't touch the thermostat</small></a>
-    <a class="gsc-tile" href="#comparing-two-models-paired-differences-are-free"><b>50.6%</b><span>variance cut by pairing models on MGSM</span><small>Paired differences</small></a>
-    <a class="gsc-tile" href="#power-analysis-how-many-questions-do-you-need"><b>1.94pp</b><span>RACE-H 80%-power MDE with next-token probs</span><small>Power analysis</small></a>
-  </div>
-</nav>
-```
+::: table-scroll
+| Benchmark | Questions | Grouped into | Qwen3-0.6B | Qwen3-1.7B |
+|---|---:|---|---:|---:|
+| **RACE-H** (multiple choice) | 3,498 | 1,045 passages | 39.6% | 70.2% |
+| **DROP** (short answers, F1) | 1,328 | 80 passages | 10.7% | 29.9% |
+| **MGSM** (math, 10 languages) | 600 | 60 problems | 24.2% | 38.2% |
+:::
+
+RACE-H is the full test set, scored by the probability each model puts on the right letter among A–D. DROP and MGSM are random subsets. Don't read these as official scores: we cut DROP passages at 2,800 characters and capped MGSM answers at 160 tokens to keep the runs small, which may have lowered both models' results. What we care about here is the *error bars*.
+
+We also ran thousands of simulated evals, where the true score is known, to check whether each formula tells the truth.
 
 ## Independent questions: CLT beats the Bernoulli shortcut
 
@@ -78,23 +83,34 @@ When every question is strictly pass/fail ($s_i \in \{0, 1\}$), $\mathrm{SE}_{\m
 The trap is using $\mathrm{SE}_{\mathrm{Bernoulli}}$ on **fractional scores**—like token-level F1 on DROP or continuous next-token probabilities in $[0, 1]$. (The Llama 3 technical report is [one example](https://arxiv.org/abs/2411.00640).) For a fixed mean in $[0, 1]$, a $\{0, 1\}$ variable has the *maximum possible* variance, so **$\mathrm{SE}_{\mathrm{Bernoulli}}$ systematically overstates your uncertainty** whenever scores live between 0 and 1.
 
 ```{=html}
-<figure class="column-body-outset" aria-label="Bernoulli SE inflation on fractional scores and MGSM per-language accuracy">
-  <img src="figures/fig4_bernoulli_and_mgsm_langs.svg" alt="Panel a shows SE_Bernoulli divided by SE_CLT across binary MGSM, DROP F1, RACE-H next-token probabilities, and Beta simulations; Panel b shows MGSM exact-match accuracy across 10 languages for Qwen3-0.6B and Qwen3-1.7B." />
-  <figcaption><b>Figure 1 · Fractional scores and multilingual structure.</b> <i>Left (a):</i> ratio of \(\mathrm{SE}_{\mathrm{Bernoulli}}\) to \(\mathrm{SE}_{\mathrm{C.L.T.}}\) (grey is binary, cyan is DROP F1, blue is RACE-H next-token probabilities, orange is Beta Monte Carlo). On binary MGSM the ratio is 1.00×; on fractional RACE-H probabilities it reaches 1.62×, and on concentrated Beta scores it exceeds 4.5×. <i>Right (b):</i> Qwen3-0.6B (grey) vs Qwen3-1.7B (blue) across all 10 MGSM languages on 60 shared problem clusters.</figcaption>
+<figure class="plot-pair column-body-outset" aria-label="Bernoulli SE inflation on fractional scores, and MGSM accuracy by language">
+  <div class="plots">
+    <div>
+    <img class="on-light" src="figures/fig1a-light.svg" alt="Bar chart of Bernoulli SE divided by the correct SE: 1.00 for pass/fail MGSM, 1.04 and 1.09 for DROP, 1.17 and 1.62 for RACE-H, 2.45 and 4.59 for simulated scores." loading="lazy" />
+    <img class="on-dark" src="figures/fig1a-dark.svg" alt="Bar chart of Bernoulli SE divided by the correct SE: 1.00 for pass/fail MGSM, 1.04 and 1.09 for DROP, 1.17 and 1.62 for RACE-H, 2.45 and 4.59 for simulated scores." loading="lazy" />
+    </div>
+    <div>
+    <img class="on-light" src="figures/fig1b-light.svg" alt="MGSM accuracy in ten languages for both Qwen3 models; English is highest and Swahili lowest, and 1.7B leads in every language." loading="lazy" />
+    <img class="on-dark" src="figures/fig1b-dark.svg" alt="MGSM accuracy in ten languages for both Qwen3 models; English is highest and Swahili lowest, and 1.7B leads in every language." loading="lazy" />
+    </div>
+  </div>
+  <figcaption><b>Figure 1 · What kind of score you have matters.</b> <i>First panel:</i> how many times too wide the Bernoulli shortcut is. It is exact for pass/fail scores (grey), slightly wide on DROP F1 (green), wider on RACE-H probabilities (blue), and far too wide on simulated scores that bunch around the average (gold). <i>Second panel:</i> MGSM accuracy by language for Qwen3-0.6B (grey) and Qwen3-1.7B (blue). Every language uses the same 60 problems, which matters in the next section.</figcaption>
 </figure>
 ```
 
-Our reproduction confirms this cleanly:
+Our runs confirm this:
+
 - On strictly binary **MGSM**, $\mathrm{SE}_{\mathrm{Bernoulli}} / \mathrm{SE}_{\mathrm{C.L.T.}} = 1.00\times$.
-- On **DROP** token-level F1, $\mathrm{SE}_{\mathrm{Bernoulli}}$ is **$1.04\times$** (`Qwen3-1.7B`) to **$1.09\times$** (`Qwen3-0.6B`) wider than $\mathrm{SE}_{\mathrm{C.L.T.}}$.
-- On **RACE-H** continuous next-token probabilities, $\mathrm{SE}_{\mathrm{Bernoulli}}$ is **$1.17\times$** (`1.7B`) and **$1.62\times$** (`0.6B`: $0.83\%$ vs $0.51\%$) too wide.
-- In our Monte Carlo suite (MC1, $n=500$, 4,000 trials on $\text{Beta}(\kappa=50)$), $\mathrm{SE}_{\mathrm{Bernoulli}}$ is **$7.15\times$** too wide (pushing 95% CI coverage to $100\%$, while $\mathrm{SE}_{\mathrm{C.L.T.}}$ stays calibrated at $95.2\%$).
+- On **DROP** token-level F1, $\mathrm{SE}_{\mathrm{Bernoulli}}$ is **$1.04\times$** (`Qwen3-1.7B`) to **$1.09\times$** (`Qwen3-0.6B`) as wide as $\mathrm{SE}_{\mathrm{C.L.T.}}$.
+- On **RACE-H** continuous next-token probabilities, it is **$1.17\times$** (`1.7B`) and **$1.62\times$** (`0.6B`: $0.83\%$ vs $0.51\%$) as wide.
+- In simulations with scores bunched tightly around the average, it is up to **$7.15\times$** as wide. Its "95%" intervals then contain the truth 100% of the time, while $\mathrm{SE}_{\mathrm{C.L.T.}}$ stays at 95.2%.
 
 ## Clustered questions: why naive error bars collapse
 
 Overstating error bars with $\mathrm{SE}_{\mathrm{Bernoulli}}$ is annoying, but the opposite error—**understating** them—is dangerous. And it happens automatically on every benchmark where questions are drawn in groups, or **clusters**.
 
 Think about how real benchmarks are built:
+
 - **DROP** and **RACE-H** ask multiple questions about the same reading passage (~16 questions per passage in DROP; ~3.3 in RACE-H).
 - **MGSM** translates the exact same 250 grade-school math problems into 10 languages (2,500 rows, but only 250 underlying problem clusters).
 
@@ -109,26 +125,39 @@ $$
 The extra triple sum measures how much residuals within the same cluster $c$ move in the same direction. It acts as a **sliding scale**: if scores inside a cluster are uncorrelated, the cross-terms average to zero and you get $\mathrm{SE}_{\mathrm{C.L.T.}}$ back; if they are perfectly correlated, each cluster collapses to a single independent observation.
 
 ```{=html}
-<figure class="column-body-outset" aria-label="Monte Carlo 95% CI coverage vs intra-cluster correlation and Table 4 real-LLM benchmark reproduction">
-  <img src="figures/fig1_clustered_se.svg" alt="Panel a shows empirical 95% CI coverage vs ICC for clustered SE (blue, flat at 95%) and naive CLT SE (red, collapsing below 40%); Panel b compares SE_clustered/SE_CLT across DROP, MGSM, and RACE-H for the paper's Anthropic models vs Qwen3-1.7B and Qwen3-0.6B." />
-  <figcaption><b>Figure 2 · Clustering breaks naive error bars.</b> <i>Left (a):</i> 3,000-trial Monte Carlo (\(C=100\) passages, \(m=16\) questions each). As intra-cluster correlation rises, naive \(\mathrm{SE}_{\mathrm{C.L.T.}}\) (red) collapses from 95.2% coverage down to 49.6% at \(\rho_{\mathrm{ICC}}=0.5\) and 39.4% at \(0.9\), while \(\mathrm{SE}_{\mathrm{clustered}}\) (blue) holds steady at ~95%. <i>Right (b):</i> Table 4 reproduction comparing the paper's Anthropic numbers (grey) against our Qwen3-1.7B (dark blue) and Qwen3-0.6B (light blue) runs.</figcaption>
+<figure class="plot-pair column-body-outset" aria-label="Coverage of clustered and naive intervals, and clustered to naive SE ratios on real benchmarks">
+  <div class="plots">
+    <div>
+    <img class="on-light" src="figures/fig2a-light.svg" alt="As questions in a cluster become more alike, naive intervals fall from 95 to 39 percent coverage while clustered intervals stay near 95 percent." loading="lazy" />
+    <img class="on-dark" src="figures/fig2a-dark.svg" alt="As questions in a cluster become more alike, naive intervals fall from 95 to 39 percent coverage while clustered intervals stay near 95 percent." loading="lazy" />
+    </div>
+    <div>
+    <img class="on-light" src="figures/fig2b-light.svg" alt="Clustered SE divided by naive SE. DROP: 3.05 published, 1.90 and 1.82 ours. MGSM: 1.88, 2.04, 1.96. RACE-H: 1.10, 1.02, 0.96." loading="lazy" />
+    <img class="on-dark" src="figures/fig2b-dark.svg" alt="Clustered SE divided by naive SE. DROP: 3.05 published, 1.90 and 1.82 ours. MGSM: 1.88, 2.04, 1.96. RACE-H: 1.10, 1.02, 0.96." loading="lazy" />
+    </div>
+  </div>
+  <figcaption><b>Figure 2 · Clustering breaks naive error bars.</b> <i>First panel:</i> 3,000 simulated evals at each point, with 100 passages of 16 questions. As answers within a passage become more alike, naive "95%" intervals (red) contain the truth only 49.6% of the time at a correlation of 0.5, and 39.4% at 0.9. Clustered intervals (blue) stay near 95%. <i>Second panel:</i> how much wider the clustered error bar is on real benchmarks: published results on Anthropic models (grey), our Qwen3-1.7B (blue) and Qwen3-0.6B (muted blue).</figcaption>
 </figure>
 ```
 
 The same pattern shows up on real LLMs. Here are our runs next to the published numbers:
 
-| Benchmark | Cluster unit | Paper (Anthropic) | Qwen3-1.7B (ours) | Qwen3-0.6B (ours) |
+::: table-scroll
+| Benchmark | Cluster | Published | Qwen3-1.7B | Qwen3-0.6B |
 |---|---|---:|---:|---:|
-| **DROP** | Passage (~16 Qs/passage) | 3.05× | **1.90×** ($2.30\%$ vs $1.21\%$) | **1.82×** ($1.42\%$ vs $0.78\%$) |
-| **MGSM** | Problem (10 languages) | 1.88× | **2.04×** ($4.05\%$ vs $1.98\%$) | **1.96×** ($3.43\%$ vs $1.75\%$) |
-| **RACE-H** | Passage (~3.3 Qs/passage) | 1.10× | **1.02×** ($0.78\%$ vs $0.76\%$) | **0.96×** ($0.80\%$ vs $0.84\%$) |
+| **DROP** | Passage (~16 questions) | 3.05× | **1.90×** | **1.82×** |
+| **MGSM** | Problem (10 languages) | 1.88× | **2.04×** | **1.96×** |
+| **RACE-H** | Passage (~3.3 questions) | 1.10× | **1.02×** | **0.96×** |
+:::
 
-On DROP and MGSM, forgetting to cluster shrinks your error bars by roughly **half to two-thirds**.
+(The RACE-H row uses pass/fail scores from each model's top choice, so it's comparable with the other rows.)
+
+**On DROP and MGSM, skipping this step makes our error bars about half as wide as they should be.** On RACE-H, with only about three questions per passage, it barely matters. You can't tell which case you're in until you compute it.
 
 ::: callout-tip
 ## Think of it as
 
-Putting 16 questions about the same dense paragraph on an exam doesn't give you 16 independent readings of a student's reading ability. If the student misinterprets the paragraph, all 16 questions sink together—so your grading precision is closer to the number of *passages*, not the number of *questions*.
+Putting 16 questions about the same dense paragraph on an exam doesn't give you 16 independent readings of a student's reading ability. If the student misreads the paragraph, many of those answers go wrong together. You learn more than one question's worth, but far less than 16. Our 1,328 DROP questions, from 80 passages, carried about as much information as **370 independent ones** for `Qwen3-1.7B`.
 :::
 
 ## How variance nests—and how to shrink it
@@ -166,7 +195,7 @@ Here is how those sources of noise nest inside an evaluation:
 You have two clean levers on the inner box, $\mathbb{E}[\sigma_i^2]$:
 
 - **Resampling $K$ times.** Generate $K$ answers per question, average their scores into a single question-level mean $s_i$, and compute $\mathrm{SE}_{\mathrm{C.L.T.}}$ across the $n$ question means. Conditional variance drops by $1/K$. Once $\mathbb{E}[\sigma_i^2]/K \ll \mathrm{Var}(x)$, adding more resamples barely moves the needle.
-- **Next-token probabilities.** For single-token multiple-choice evals without chain-of-thought, skip sampling altogether and score each question by $p_i$, the model's exact probability on the correct option token. That sets $\epsilon_i = 0$ and hits the $K \to \infty$ variance floor in one forward pass.
+- **Next-token probabilities.** For single-token multiple-choice evals without chain-of-thought, skip sampling altogether and score each question by $p_i$, the probability the model puts on the correct option. That sets $\epsilon_i = 0$ and hits the $K \to \infty$ variance floor in one forward pass.
 
 **The pooled-SE trap:** never pool all $Kn$ resampled answers into one flat array and divide by $\sqrt{Kn}$. Multiple answers to the same question are not independent, so the pooled SE shrinks artificially as $1/\sqrt{K}$ while the true SE hits a floor at $\sqrt{\mathrm{Var}(x)/n}$.
 
@@ -174,30 +203,47 @@ You have two clean levers on the inner box, $\mathbb{E}[\sigma_i^2]$:
 
 Now for the most counterintuitive part. If decoding randomness $\epsilon_i$ adds noise, why not just set **sampling temperature $T = 0$** (greedy decoding) and eliminate randomness for free?
 
-Because **turning temperature to zero doesn't delete variance—it rounds continuous probabilities into 0s and 1s.** If a model's $T=1$ probability of answering correctly is $x_{T=1} \in [0, 1]$, greedy decoding replaces it with $x_{T=0} = \mathbf{1}\{x_{T=1} > 0.5\}$.
+Because **turning temperature to zero doesn't delete the noise. It rounds each question's probability to 0 or 1.** Picture a true/false question the model gets right 60% of the time. Greedy decoding always picks the more likely answer, so that question now scores 1 every time. At 40%, it scores 0 every time.
 
-Two things go wrong at once:
-1. **Variance inflation.** Rounding pushes uncertainty *out* of the removable conditional term and *into* $\mathrm{Var}(x)$, which can never be resampled away. For $x_{T=1} \sim U[0, 1]$, minimum variance **triples** ($1/12 \to 1/4$). For $x_{T=1} \sim U[1/3, 1]$, variance inflates **$5.06\times$** ($1/27 \to 3/16$).
-2. **Mean bias.** Whenever $x_{T=1}$ isn't symmetric around $0.5$, rounding shifts the expected score itself. For $U[1/3, 1]$, the mean jumps from $66.7\%$ to $75.0\%$ ($+8.33\text{pp}$).
+Two things go wrong:
+
+1. **The spread between questions grows.** The noise moves *out* of the part you can average away and *into* $\mathrm{Var}(x)$, which no amount of resampling can touch. If the true/false probabilities are spread evenly from 0 to 1, that floor **triples** ($1/12 \to 1/4$).
+2. **The score itself moves.** If the probabilities are spread evenly from $1/3$ to 1, rounding lifts the average from 66.7% to 75.0%.
+
+With four options, as in RACE-H, greedy picks whichever option is most likely, even if that's only 35%. The rounding works the same way, just without a fixed 50% cutoff.
 
 We tested both resampling and the thermostat effect on **all 3,498 questions of RACE-H** using exact next-token probabilities from `Qwen3-0.6B` and `Qwen3-1.7B`:
 
 ```{=html}
-<figure class="column-body-outset" aria-label="RACE-H resampling K-sweep vs pooled SE and T=0 thermostat variance inflation and bias">
-  <img src="figures/fig2_variance_reduction_thermostat.svg" alt="Panel a plots Qwen3-0.6B RACE-H SE vs K (log scale): valid question-mean SE (blue) matches theory (dashed grey) and approaches next-token probs (green), while invalid pooled SE (red) collapses; Panel b shows T=0 variance inflation and mean shift for MC U[0,1], MC U[1/3,1], RACE-H Qwen3-0.6B (2.71x, +4.0pp), and RACE-H Qwen3-1.7B (1.31x, +1.9pp)." />
-  <figcaption><b>Figure 3 · Resampling works; greedy decoding backfires.</b> <i>Left (a):</i> Qwen3-0.6B on RACE-H (\(n=3{,}498\)). Question-mean \(\mathrm{SE}_{\mathrm{C.L.T.}}\) (blue) tracks theory (dashed grey) to four decimal places, cutting variance by 55.8% at \(K=10\) and 62.0% with next-token probabilities (green), while naive pooled SE (red) falsely plunges to 0.26%. <i>Right (b):</i> switching from \(T=1\) next-token probabilities to \(T=0\) greedy inflates score variance and biases the mean in both Monte Carlo (grey) and real Qwen3 logits (orange and blue).</figcaption>
+<figure class="plot-pair column-body-outset" aria-label="Resampling on RACE-H, and variance of each scoring method relative to next-token probabilities">
+  <div class="plots">
+    <div>
+    <img class="on-light" src="figures/fig3a-light.svg" alt="Standard error against answers per question for Qwen3-0.6B: the correct curve levels off at the next-token floor of 0.51 points while the pooled curve keeps falling to 0.18." loading="lazy" />
+    <img class="on-dark" src="figures/fig3a-dark.svg" alt="Standard error against answers per question for Qwen3-0.6B: the correct curve levels off at the next-token floor of 0.51 points while the pooled curve keeps falling to 0.18." loading="lazy" />
+    </div>
+    <div>
+    <img class="on-light" src="figures/fig3b-light.svg" alt="Variance relative to next-token probabilities for one sample, ten samples and greedy. Uniform theory: 3.00, 1.20, 3.00. Qwen3-0.6B: 2.63, 1.16, 2.71. Qwen3-1.7B: 1.36, 1.04, 1.31." loading="lazy" />
+    <img class="on-dark" src="figures/fig3b-dark.svg" alt="Variance relative to next-token probabilities for one sample, ten samples and greedy. Uniform theory: 3.00, 1.20, 3.00. Qwen3-0.6B: 2.63, 1.16, 2.71. Qwen3-1.7B: 1.36, 1.04, 1.31." loading="lazy" />
+    </div>
+  </div>
+  <figcaption><b>Figure 3 · Averaging helps; going greedy doesn't.</b> <i>First panel:</i> Qwen3-0.6B on RACE-H. Averaging answers per question (blue) brings the standard error down towards the next-token floor (green). Pooling all answers (red) looks better still, but it is wrong. <i>Second panel:</i> variance compared with next-token probabilities (green line at 1). Greedy (red) is about as noisy as a single sample (grey), while ten samples (blue) get close to the floor.</figcaption>
 </figure>
 ```
 
-On real LLM logits, both predicted pathologies show up unmistakably:
-- **`Qwen3-0.6B`** on RACE-H: $T=0$ greedy shifts the mean by **$+3.95\text{pp}$** ($39.65\% \to 43.60\%$) and **inflates score variance by $2.71\times$** (clustered SE widens from $0.49\%$ to $0.80\%$).
-- **`Qwen3-1.7B`** on RACE-H: $T=0$ greedy shifts the mean by **$+1.90\text{pp}$** ($70.17\% \to 72.07\%$) and **inflates score variance by $1.31\times$** (clustered SE widens from $0.69\%$ to $0.78\%$).
-- Even worse, **greedy decoding distorts the comparison between the two models**: the gap (`1.7B − 0.6B`) is **$+30.53\text{pp}$** under $T=1$ next-token probabilities, but shrinks to **$+28.47\text{pp}$** under $T=0$ greedy—a **$-2.06\text{pp}$ bias** purely from touching the thermostat.
+Both problems show up on real models:
+
+- **`Qwen3-0.6B`:** greedy lifts the score by **3.95 points** ($39.65\% \to 43.60\%$), with **$2.71\times$** the variance of next-token probabilities.
+- **`Qwen3-1.7B`:** greedy lifts the score by **1.90 points** ($70.17\% \to 72.07\%$), with **$1.31\times$** the variance.
+- **The gap between them shrinks** from 30.53 points to 28.47. That's a 2-point change without touching either model.
+
+**What about ordinary sampling?** Compared with one $T=1$ sample per question, greedy is about equally noisy: $1.03\times$ the variance for `0.6B` and $0.96\times$ for `1.7B`. So greedy doesn't make your eval much noisier. It just doesn't buy you what it seems to, because the noise left over can't be averaged away.
+
+One exception: if you'll actually *use* the model at $T=0$, then its $T=0$ score is the one you want.
 
 ::: callout-tip
 ## Think of it as
 
-Imagine grading students on a 0-to-1 confidence scale, then throwing away their nuanced probabilities and rounding every score above 0.50 up to 1.00 and below 0.50 down to 0.00. You didn't make the exam more reliable—you made borderline questions flip wildly between full credit and zero, and inflated the class average whenever most students were slightly above 50%.
+A student is 60% sure of an answer. Marking it 0.6 tells you a lot about them. Greedy marks it as full credit, and a 40% answer as zero. You get the same grade every time you re-mark the paper, so it *looks* more reliable, but you've thrown away the detail that made the score precise.
 :::
 
 ## Comparing two models: paired differences are free
@@ -215,11 +261,11 @@ $$
 Whenever two models roughly agree on which questions are hard and which are easy ($\mathrm{Corr}(s_A, s_B) > 0$), the shared question difficulty cancels out. And on clustered benchmarks (DROP, MGSM, RACE-H), apply the cluster formula directly to the paired differences (**paired + clustered**).
 
 ::: callout-note
-## A detail for the curious (two small slips we caught in the paper)
+## A detail for the curious: two small slips in the paper
 
-While verifying every worked example programmatically, we spotted two minor slips in the original paper:
+While checking the worked examples, we spotted two minor slips in the original paper:
 
-1. **Page 8 (Section 4.2):** For two models with $U[0,1]$ scores ($\mathrm{Var} = 1/12$ each) and $\rho = 0.5$, the paper states that pairing reduces variance by $1/3$ (from $1/6$ to $1/9$). Exact arithmetic gives $1/6 - 2(1/24) = \mathbf{1/12}$—a **$50\%$** reduction (confirmed at $49.9\%$ in our Monte Carlo suite MC5). The value $1/9$ corresponds to $\rho = 1/3$.
+1. **Page 8 (Section 4.2):** For two models with $U[0,1]$ scores ($\mathrm{Var} = 1/12$ each) and $\rho = 0.5$, the paper states that pairing reduces variance by $1/3$ (from $1/6$ to $1/9$). Exact arithmetic gives $1/6 - 2(1/24) = \mathbf{1/12}$—a **$50\%$** reduction (our simulation gives $49.9\%$). The value $1/9$ corresponds to $\rho = 1/3$.
 2. **Page 6 (Section 3.3):** For $x_{T=1} \sim U[1/3, 1]$, the text writes that $x_{T=0}$ is rounded to a Bernoulli with $p = 1/4$ (it's $p = 3/4$), though the next sentence gives the right mean ($3/4$) and variance ($3/16$).
 :::
 
@@ -236,21 +282,51 @@ $$
 Inverting for $\delta$ tells you the smallest difference an existing benchmark of size $n$ can reliably detect—and $\omega^2, \sigma_A^2, \sigma_B^2$ can be estimated, on clustered benchmarks too, from pilot resamples ($K > 1$).
 
 ```{=html}
-<figure class="column-body-outset" aria-label="Unpaired vs paired vs paired-clustered SEs across RACE-H, DROP, and MGSM, and RACE-H MDE power curves">
-  <img src="figures/fig3_paired_and_power.svg" alt="Panel a compares unpaired (grey), paired (cyan), and paired+clustered (blue) SEs of Qwen3-1.7B minus Qwen3-0.6B across RACE-H, DROP, and MGSM; Panel b plots clustered MDE on RACE-H vs sample size n for K=1 (red), K=10 (orange), and next-token probs (green)." />
-  <figcaption><b>Figure 4 · Pairing cuts noise, clustering keeps it honest, and power analysis plans the budget.</b> <i>Left (a):</i> SE of (Qwen3-1.7B − Qwen3-0.6B). Pairing (cyan) cuts variance by 24.4% on RACE-H, 30.3% on DROP, and 50.6% on MGSM; adding clustering (blue) restores true uncertainty on DROP (1.68%) and MGSM (2.41%). <i>Right (b):</i> clustered 80%-power MDE on RACE-H vs question count \(n\). At \(n=3{,}498\), next-token probabilities (green) detect gaps down to 1.94pp, vs 2.88pp for \(K=1\) sampling (red).</figcaption>
+<figure class="plot-pair column-body-outset" aria-label="Standard error of the model gap by method, and smallest detectable gap by number of questions">
+  <div class="plots">
+    <div>
+    <img class="on-light" src="figures/fig4a-light.svg" alt="Standard error of the gap between models. RACE-H: 0.84 unpaired, 0.69 paired, 0.73 paired without clustering. DROP: 2.70, 1.68, 1.20. MGSM: 5.30, 2.41, 1.86." loading="lazy" />
+    <img class="on-dark" src="figures/fig4a-dark.svg" alt="Standard error of the gap between models. RACE-H: 0.84 unpaired, 0.69 paired, 0.73 paired without clustering. DROP: 2.70, 1.68, 1.20. MGSM: 5.30, 2.41, 1.86." loading="lazy" />
+    </div>
+    <div>
+    <img class="on-light" src="figures/fig4b-light.svg" alt="Smallest detectable gap on RACE-H falls as questions increase; at 3,498 questions it is 2.88 points with one sample, 2.06 with ten and 1.94 with next-token probabilities." loading="lazy" />
+    <img class="on-dark" src="figures/fig4b-dark.svg" alt="Smallest detectable gap on RACE-H falls as questions increase; at 3,498 questions it is 2.88 points with one sample, 2.06 with ten and 1.94 with next-token probabilities." loading="lazy" />
+    </div>
+  </div>
+  <figcaption><b>Figure 4 · Pair to cut noise, cluster to stay honest, then plan.</b> <i>First panel:</i> standard error of the gap between Qwen3-1.7B and Qwen3-0.6B. Pairing (blue) cuts it sharply compared with unpaired (grey); both are clustered. Pairing without clustering (red) looks better still on DROP and MGSM, but it is too narrow. <i>Second panel:</i> the smallest gap RACE-H can reliably detect, by number of questions. With all 3,498, that is 2.88 points with one sample per question (grey) and 1.94 with next-token probabilities (green).</figcaption>
 </figure>
 ```
 
 Two practical lessons jump out of Figure 4:
-- **You need *both* pairing and clustering.** On DROP, pairing drops the SE of `1.7B − 0.6B` from $1.44\%$ to $1.20\%$ ($30.3\%$ variance reduction, $\rho = 0.333$), but forgetting to cluster still understates the true paired+clustered SE ($1.68\%$) by $1.40\times$. On MGSM ($\rho = 0.510$), pairing cuts variance by **$50.6\%$** ($2.65\% \to 1.86\%$), with paired+clustered SE at $2.41\%$.
-- **Variance components estimate cleanly from real pilot data.** On RACE-H, estimating from $K=10$ resamples recovered the oracle next-token $\omega^2 = 0.1850$ within $1.0\%$ ($\hat{\omega}^2 = 0.1831$). And in MC6, empirical power at the predicted MDE hit **$80.7\%$** (independent) and **$78.5\%$** (clustered), matching the $80\%$ target.
+
+- **Pairing pays off a lot.** With clustering done properly on both sides, pairing cuts the variance of the gap by **32%** on RACE-H, **62%** on DROP and **79%** on MGSM. It costs nothing, because both models already answered the same questions.
+- **You still need to cluster.** On DROP, pairing without clustering gives an error bar of 1.20 points when the honest one is 1.68. On MGSM it's 1.86 instead of 2.41.
+
+::: callout-note
+## A detail for the curious: does the planning formula hold up?
+
+The variances in the formula have to be estimated from a small pilot run. On RACE-H, ten samples per question gave $\hat{\omega}^2 = 0.1831$, within about 1% of the value from exact probabilities ($0.1850$). In simulations built to have 80% power, we detected the gap 80.7% of the time with independent questions and 78.5% with clustered ones.
+:::
 
 ::: callout-tip
 ## Think of it as
 
 To compare two students fairly, give them the *same* exam paper so a brutally hard question affects both equally (pairing). And before printing the exam, check how many questions you need so a genuine 3-point skill gap isn't drowned out by luck (power analysis).
 :::
+
+## The results at a glance
+
+```{=html}
+<nav class="post-facts" aria-label="Results at a glance">
+  <div class="gsc-head">What we measured on Qwen3</div>
+  <div class="gsc-grid" style="grid-template-columns:repeat(2,minmax(0,1fr))">
+    <a class="gsc-tile" href="#clustered-questions-why-naive-error-bars-collapse"><b>2.04×</b><span>as wide: MGSM error bars once clustered (1.7B)</span><small>Clustered standard errors</small></a>
+    <a class="gsc-tile" href="#dont-touch-the-thermostat"><b>2.71×</b><span>the variance of next-token probabilities when going greedy (0.6B)</span><small>Don't touch the thermostat</small></a>
+    <a class="gsc-tile" href="#comparing-two-models-paired-differences-are-free"><b>79%</b><span>less variance on MGSM from pairing the models</span><small>Paired differences</small></a>
+    <a class="gsc-tile" href="#power-analysis-how-many-questions-do-you-need"><b>1.94 points</b><span>smallest gap RACE-H can reliably detect</span><small>Power analysis</small></a>
+  </div>
+</nav>
+```
 
 ## Cheat sheet
 
@@ -294,15 +370,15 @@ MDE ($\delta$)
 **The ideas to remember**
 
 1.  **Report $n$ and $\mathrm{SE}_{\mathrm{C.L.T.}}$** on every eval—never $\mathrm{SE}_{\mathrm{Bernoulli}}$ on fractional metrics like F1 or probabilities.
-2.  **Cluster whenever questions share a passage or source problem** (DROP, RACE, MGSM); naive error bars can be 2×–3× too narrow.
+2.  **Cluster whenever questions share a passage or source problem** (DROP, RACE, MGSM); naive error bars can be 2–3 times too narrow.
 3.  **Shrink decoding noise with next-token probabilities or $K$ resamples** (averaged per question, never pooled across $Kn$).
-4.  **Don't touch the thermostat:** lowering temperature to $T=0$ can simultaneously bias your score and inflate variance (up to $2.71\times$ on our RACE-H run).
+4.  **Don't touch the thermostat:** $T=0$ can shift your score, and the noise it leaves can't be averaged away.
 5.  **Always pair model comparisons and check your MDE first** before trusting a small benchmark to resolve a 2–3 point gap.
 :::
 
 ## Back to where we started
 
-Look back at that model release table from the opening paragraph. Now you have a picture behind every number: the bolded `+3.1%` on a 164-question benchmark isn't a victory until its paired confidence interval clears zero; a `2,500`-question multilingual eval really only has `250` independent clusters; and a greedy `T=0` score isn't "cleaner" than next-token probabilities—it's noisier and potentially biased.
+Look back at that model release table from the opening paragraph. Now you have a picture behind every number: the bolded `+3.1%` on a 164-question benchmark isn't a victory until its paired confidence interval clears zero; a `2,500`-question multilingual eval really only has `250` independent clusters; and a greedy `T=0` score isn't "cleaner"—it can shift the result, and it's noisier than next-token probabilities.
 
 Stop bolding noise. Add error bars, pair your models, cluster your passages, and treat your evals like the experiments they are.
 
@@ -313,4 +389,4 @@ Stop bolding noise. Add error bars, pair your models, cluster your passages, and
 -   [With Little Power Comes Great Responsibility](https://arxiv.org/abs/2010.06595) (Card et al., 2020): an early empirical audit showing how many NLP benchmarks are underpowered for the deltas papers claim.
 -   [Quantifying Variance in Evaluation Benchmarks](https://arxiv.org/abs/2406.10229) (Madaan et al., 2024): complementary empirical study of variance across LLM benchmarks and evaluation setups.
 
-*All four figures are vector plots generated directly from our reproduction runs (`eval_stats.py`, six Monte Carlo suites, and `Qwen3-0.6B` / `Qwen3-1.7B` evaluations on RACE-H, DROP, and MGSM).*
+*All figures come from our own simulations and Qwen3 runs, except the published numbers marked in Figure 2.*
