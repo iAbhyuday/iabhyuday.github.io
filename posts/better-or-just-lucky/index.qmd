@@ -1,6 +1,6 @@
 ---
 title: "Is That LLM Really Better, or Just Lucky?"
-description: "A 3-point lead on a benchmark can be pure noise. Here's how to tell, using error bars, fair comparisons and real tests on two Qwen3 models."
+description: "One model scores 78%, another 75%. Is it really better, or did it just get lucky with the questions? Here's how to tell, with real tests on two Qwen3 models."
 date: "2026-12-30"
 author: "Abhyuday"
 categories: [evals, statistics, llm]
@@ -12,11 +12,11 @@ format:
       - plots.css
 ---
 
-A new model release lands in your feed. You scroll to the benchmark table, scan the **bold** numbers in each row, and see Model A beating Model B by 3.1 points on HumanEval and 2.7 points on MGSM, while losing by 2.5 points on MATH. Two out of three wins—so Model A is better, right?
+A new model release lands in your feed. You scroll to the benchmark table, scan the **bold** numbers in each row, and see Model A beating Model B by 3.1 points on HumanEval and 2.7 points on MGSM, while losing by 2.5 points on MATH. Two out of three wins, so Model A is better, right?
 
-Almost everyone in ML reads eval tables this way, and almost nobody asks whether those 3 points are a real capability jump or a coin flip. In *"Adding Error Bars to Evals: A Statistical Approach to Language Model Evaluations"* ([arXiv:2411.00640](https://arxiv.org/abs/2411.00640)), Anthropic's Evan Miller shows that treating a benchmark as a deterministic scoreboard can get the answer backwards—and that a handful of classical statistical tools turns noisy eval tables into real experiments.
+It's easy to read eval tables this way, and just as easy to forget to ask whether those 3 points are a real capability jump or a coin flip. In *"Adding Error Bars to Evals: A Statistical Approach to Language Model Evaluations"* ([arXiv:2411.00640](https://arxiv.org/abs/2411.00640)), Anthropic's Evan Miller shows that treating a benchmark as a deterministic scoreboard can get the answer backwards. A handful of classical statistical tools can turn those noisy tables into real experiments.
 
-In this post, we'll open up that statistical framework one piece at a time: *what* each estimator measures, *why* naive shortcuts break, and *how* everything holds up when we test it from scratch—first in simulations where we know the right answer, then by evaluating **`Qwen3-0.6B`** and **`Qwen3-1.7B`** on three benchmarks: **RACE-H**, **DROP**, and **MGSM**.
+In this post, we'll open up that statistical framework one piece at a time: *what* each estimator measures, *why* naive shortcuts break, and *how* everything holds up when we test it from scratch. We start with simulations where we know the right answer, then evaluate **`Qwen3-0.6B`** and **`Qwen3-1.7B`** on three benchmarks: **RACE-H**, **DROP**, and **MGSM**.
 
 By the end, **clustered standard errors**, **variance decomposition**, **paired differences**, and **Minimum Detectable Effect** should feel concrete.
 
@@ -24,63 +24,69 @@ By the end, **clustered standard errors**, **variance decomposition**, **paired 
 
 Start with the one mental shift that makes everything else click. A benchmark of 164 coding problems or 3,498 reading-comprehension questions is **not** the entire universe of coding or reading comprehension. It is a finite sample drawn at random from a hypothetical, infinite **super-population** of questions.
 
-That single assumption changes what a benchmark score means. The average score $\bar{s}$ you observe on a benchmark is only an *estimate* $\hat{\mu}$ of the model's true super-population score $\mu$. Like any sample estimate, it carries uncertainty—and if you don't measure that uncertainty, you cannot tell a real gain from luck.
+That single assumption changes what a benchmark score means. The average score $\bar{s}$ you observe on a benchmark is only an *estimate* $\hat{\mu}$ of the model's true super-population score $\mu$. Like any sample estimate, it carries uncertainty. If you don't measure that uncertainty, you cannot tell a real gain from luck.
 
 Take a fictional matchup (borrowed from the paper) between two models, **Galleon** and **Dreadnought**, across three real benchmarks:
 
 ::: table-scroll
-| Benchmark | Questions ($n$) | Galleon | Dreadnought | Difference |
+| Benchmark | Galleon | Dreadnought | Gap | 95% range |
 |---|---:|---:|---:|---:|
-| MATH | 5,000 | **65.5%** | 63.0% | +2.5% |
-| HumanEval | 164 | 83.6% | **86.7%** | −3.1% |
-| MGSM | 2,500 | 75.3% | **78.0%** | −2.7% |
+| MATH (5,000 questions) | **65.5%** | 63.0% | +2.5 | +1.2 to +3.8 |
+| HumanEval (164 questions) | 83.6% | **86.7%** | −3.1 | −7.2 to +1.0 |
+| MGSM (2,500 questions) | 75.3% | **78.0%** | −2.7 | −6.1 to +0.7 |
 :::
 
-By leaderboard rules, Dreadnought wins two of three. Yet once you attach proper standard errors (which we'll build up over the next four sections), **the conclusion flips**: Galleon's $+2.5\%$ lead on MATH ($n = 5{,}000$) is statistically significant ($z = 3.57$), while Dreadnought's leads on HumanEval ($n = 164$) and MGSM ($250$ translated question clusters) are indistinguishable from noise.
+By leaderboard rules, Dreadnought wins two of three. Now look at the last column. It's the **95% confidence interval**: the range of true gaps that fit the data, in points. We'll build up how to compute it over the next few sections.
+
+**The conclusion flips.** Galleon's lead on MATH stays above zero across the whole range, so luck is an unlikely explanation. Dreadnought's leads on HumanEval and MGSM both have ranges that cross zero, so they could easily be luck.
 
 ::: callout-tip
 ## Think of it as
 
-An eval is a printed exam drawn from an infinite question bank. A student's grade on today's 20-question quiz isn't their true mastery of the subject—it's a noisy reading of it. We'll keep this exam-bank picture through the rest of the post.
+An eval is a printed exam drawn from an infinite question bank. A student's grade on today's 20-question quiz isn't their true mastery of the subject. It's a noisy reading of it. We'll keep this exam-bank picture through the rest of the post.
 :::
 
 ## What we ran
 
-To put these ideas to the test, we ran both Qwen3 models on three benchmarks, always on whole groups of related questions:
+To put these ideas to the test, we ran both [Qwen3 models](https://arxiv.org/abs/2505.09388) on three benchmarks, always on whole groups of related questions:
 
 ::: table-scroll
 | Benchmark | Questions | Grouped into | Qwen3-0.6B | Qwen3-1.7B |
 |---|---:|---|---:|---:|
-| **RACE-H** (multiple choice) | 3,498 | 1,045 passages | 39.6% | 70.2% |
-| **DROP** (short answers, F1) | 1,328 | 80 passages | 10.7% | 29.9% |
-| **MGSM** (math, 10 languages) | 600 | 60 problems | 24.2% | 38.2% |
+| **[RACE-H](https://arxiv.org/abs/1704.04683)** (multiple choice) | 3,498 | 1,045 passages | 39.6% | 70.2% |
+| **[DROP](https://arxiv.org/abs/1903.00161)** (short answers, F1) | 1,328 | 80 passages | 10.7% | 29.9% |
+| **[MGSM](https://arxiv.org/abs/2210.03057)** (math, 10 languages) | 600 | 60 problems | 24.2% | 38.2% |
 :::
 
-RACE-H is the full test set, scored by the probability each model puts on the right letter among A–D. DROP and MGSM are random subsets. Don't read these as official scores: we cut DROP passages at 2,800 characters and capped MGSM answers at 160 tokens to keep the runs small, which may have lowered both models' results. What we care about here is the *error bars*.
+**How we scored them.** RACE-H is the full test set. Instead of asking for an answer, we read off the probability each model puts on the right letter among A–D. That's called a **next-token probability**, and it gives a score between 0 and 1 rather than right or wrong. DROP and MGSM are random subsets, answered in the usual way.
+
+**Don't read these as official scores.** We cut DROP passages at 2,800 characters and capped MGSM answers at 160 tokens to keep the runs small, which may have lowered both models' results. What we care about here is the *error bars*.
 
 We also ran thousands of simulated evals, where the true score is known, to check whether each formula tells the truth.
 
 ## Independent questions: CLT beats the Bernoulli shortcut
 
-Suppose an eval draws $n$ questions independently from the question bank. Write the observed score on question $i$ as the sum of its true question-level mean $x_i$ and zero-mean decoding noise $\epsilon_i$:
+Ask a model the same question twice and you may get two different answers. So the score on any question has two parts: how well the model does on that question *on average*, and the luck of this particular answer.
+
+For question $i$, call the average $x_i$ and the luck $\epsilon_i$ (also known as **decoding noise**). The score $s_i$ is their sum:
 
 $$
 s_i = x_i + \epsilon_i, \qquad \mathrm{Var}(\epsilon_i) = \sigma_i^2
 $$
 
-We want to quantify the uncertainty around the sample mean $\hat{\mu} = \bar{s}$. By the **Central Limit Theorem (CLT)**, the standard error of $\bar{s}$ is simply the sample standard deviation divided by $\sqrt{n}$:
+Now we want to know how far the average score $\bar{s}$ might be from the truth. That's the **standard error (SE)**. It gets bigger when scores vary a lot from question to question, and smaller when you ask more questions. If the $n$ questions are independent, the **Central Limit Theorem (CLT)** says it's the standard deviation of the scores divided by $\sqrt{n}$:
 
 $$
 \mathrm{SE}_{\mathrm{C.L.T.}} = \sqrt{\frac{1}{n(n-1)}\sum_{i=1}^{n}(s_i - \bar{s})^2}
 $$
 
-A 95% confidence interval follows immediately as $\bar{s} \pm 1.96 \times \mathrm{SE}_{\mathrm{C.L.T.}}$. You don't need bootstrapping unless you have a complex estimator or sampling scheme.
+The 95% confidence interval for a score is then $\bar{s} \pm 1.96 \times \mathrm{SE}_{\mathrm{C.L.T.}}$. You don't need bootstrapping unless you have a complex estimator or sampling scheme.
 
 ### Why the Bernoulli shortcut goes wrong on fractional scores
 
 When every question is strictly pass/fail ($s_i \in \{0, 1\}$), $\mathrm{SE}_{\mathrm{C.L.T.}}$ reduces to the familiar Bernoulli formula, $\mathrm{SE}_{\mathrm{Bernoulli}} = \sqrt{\bar{s}(1-\bar{s})/n}$.
 
-The trap is using $\mathrm{SE}_{\mathrm{Bernoulli}}$ on **fractional scores**—like token-level F1 on DROP or continuous next-token probabilities in $[0, 1]$. (The Llama 3 technical report is [one example](https://arxiv.org/abs/2411.00640).) For a fixed mean in $[0, 1]$, a $\{0, 1\}$ variable has the *maximum possible* variance, so **$\mathrm{SE}_{\mathrm{Bernoulli}}$ systematically overstates your uncertainty** whenever scores live between 0 and 1.
+The trap is using $\mathrm{SE}_{\mathrm{Bernoulli}}$ on **fractional scores**, like token-level F1 on DROP or continuous next-token probabilities in $[0, 1]$. (Miller points out that the [Llama 3 report](https://arxiv.org/abs/2407.21783) does this.) For a fixed mean in $[0, 1]$, a $\{0, 1\}$ variable has the *maximum possible* variance, so **$\mathrm{SE}_{\mathrm{Bernoulli}}$ systematically overstates your uncertainty** whenever scores live between 0 and 1.
 
 ```{=html}
 <figure class="plot-pair column-body-outset" aria-label="Bernoulli SE inflation on fractional scores, and MGSM accuracy by language">
@@ -107,7 +113,7 @@ Our runs confirm this:
 
 ## Clustered questions: why naive error bars collapse
 
-Overstating error bars with $\mathrm{SE}_{\mathrm{Bernoulli}}$ is annoying, but the opposite error—**understating** them—is dangerous. And it happens automatically on every benchmark where questions are drawn in groups, or **clusters**.
+Overstating error bars with $\mathrm{SE}_{\mathrm{Bernoulli}}$ is annoying, but **understating** them is dangerous. It can happen whenever a benchmark's questions come in groups, or **clusters**.
 
 Think about how real benchmarks are built:
 
@@ -116,7 +122,7 @@ Think about how real benchmarks are built:
 
 If a model misreads one passage in DROP, or can't solve a math word problem across several languages in MGSM, those errors move together. The independence assumption of the CLT breaks, and naive $\mathrm{SE}_{\mathrm{C.L.T.}}$ treats correlated copies as fresh evidence.
 
-The fix, borrowed from econometrics, is the **cluster-adjusted standard error**:
+The fix, borrowed from econometrics, is the **clustered standard error**. In words: start with the basic error bar, then add a correction for how often questions in the same group are right or wrong *together*:
 
 $$
 \mathrm{SE}_{\mathrm{clustered}} = \sqrt{\mathrm{SE}_{\mathrm{C.L.T.}}^2 + \frac{1}{n^2}\sum_c \sum_i \sum_{j \neq i}(s_{i,c} - \bar{s})(s_{j,c} - \bar{s})}
@@ -152,7 +158,9 @@ The same pattern shows up on real LLMs. Here are our runs next to the published 
 
 (The RACE-H row uses pass/fail scores from each model's top choice, so it's comparable with the other rows.)
 
-**On DROP and MGSM, skipping this step makes our error bars about half as wide as they should be.** On RACE-H, with only about three questions per passage, it barely matters. You can't tell which case you're in until you compute it.
+**On DROP and MGSM, skipping this step makes our error bars about half as wide as they should be.** On RACE-H it barely matters: there are only about three questions per passage, and ratios this close to 1 (even the 0.96×) mean clustering has no clear effect. You can't tell which case you're in until you compute it.
+
+This cuts both ways for published results. Miller notes that the Llama 3 report's error bars are likely too *wide* on fractional scores, but too *narrow* on reading comprehension, because they ignore clustering.
 
 ::: callout-tip
 ## Think of it as
@@ -160,9 +168,9 @@ The same pattern shows up on real LLMs. Here are our runs next to the published 
 Putting 16 questions about the same dense paragraph on an exam doesn't give you 16 independent readings of a student's reading ability. If the student misreads the paragraph, many of those answers go wrong together. You learn more than one question's worth, but far less than 16. Our 1,328 DROP questions, from 80 passages, carried about as much information as **370 independent ones** for `Qwen3-1.7B`.
 :::
 
-## How variance nests—and how to shrink it
+## How variance nests, and how to shrink it
 
-Now that we can measure uncertainty honestly, how do we make it smaller? By the law of total variance, the variance of $\hat{\mu}$ splits into two additive pieces:
+Now that we can measure uncertainty honestly, how do we make it smaller? It helps to see where it comes from. **Variance** is just the standard error squared, and it splits into two pieces: how much *questions* differ from each other, $\mathrm{Var}(x)$, and how much *answers to the same question* differ, $\mathbb{E}[\sigma_i^2]$. Asking more questions shrinks both:
 
 $$
 \mathrm{Var}(\hat{\mu}) = \frac{\mathrm{Var}(x) + \mathbb{E}[\sigma_i^2]}{n}
@@ -173,7 +181,7 @@ Here is how those sources of noise nest inside an evaluation:
 ```{=html}
 <figure class="post-stack" aria-label="How sources of variance nest in an LLM evaluation">
   <div class="gs-box gs-l1">
-    <div class="gs-head"><span class="gs-name">Super-population of questions</span><span class="gs-where">immutable Var(x) — shrink only by growing n or pairing models</span></div>
+    <div class="gs-head"><span class="gs-name">Super-population of questions</span><span class="gs-where">immutable Var(x): shrink only by growing n or pairing models</span></div>
     <div class="gs-box gs-l2">
       <div class="gs-head"><span class="gs-name">Clusters (passages, translated problems)</span><span class="gs-where">captured by SE_clustered</span></div>
       <div class="gs-box gs-l3">
@@ -197,6 +205,8 @@ You have two clean levers on the inner box, $\mathbb{E}[\sigma_i^2]$:
 - **Resampling $K$ times.** Generate $K$ answers per question, average their scores into a single question-level mean $s_i$, and compute $\mathrm{SE}_{\mathrm{C.L.T.}}$ across the $n$ question means. Conditional variance drops by $1/K$. Once $\mathbb{E}[\sigma_i^2]/K \ll \mathrm{Var}(x)$, adding more resamples barely moves the needle.
 - **Next-token probabilities.** For single-token multiple-choice evals without chain-of-thought, skip sampling altogether and score each question by $p_i$, the probability the model puts on the correct option. That sets $\epsilon_i = 0$ and hits the $K \to \infty$ variance floor in one forward pass.
 
+**Which one should you use?** If the model reasons step by step before answering, sample several answers and average them. If it answers in a single token, use its probabilities: you get the best possible precision without sampling at all.
+
 **The pooled-SE trap:** never pool all $Kn$ resampled answers into one flat array and divide by $\sqrt{Kn}$. Multiple answers to the same question are not independent, so the pooled SE shrinks artificially as $1/\sqrt{K}$ while the true SE hits a floor at $\sqrt{\mathrm{Var}(x)/n}$.
 
 ## Don't touch the thermostat!
@@ -212,7 +222,7 @@ Two things go wrong:
 
 With four options, as in RACE-H, greedy picks whichever option is most likely, even if that's only 35%. The rounding works the same way, just without a fixed 50% cutoff.
 
-We tested both resampling and the thermostat effect on **all 3,498 questions of RACE-H** using exact next-token probabilities from `Qwen3-0.6B` and `Qwen3-1.7B`:
+We tested both resampling and the thermostat effect on **all 3,498 questions of RACE-H** using exact next-token probabilities from `Qwen3-0.6B` and `Qwen3-1.7B`. For the repeated samples, we drew answers at random from those probabilities instead of running the models again:
 
 ```{=html}
 <figure class="plot-pair column-body-outset" aria-label="Resampling on RACE-H, and variance of each scoring method relative to next-token probabilities">
@@ -250,36 +260,43 @@ A student is 60% sure of an answer. Marking it 0.6 tells you a lot about them. G
 
 A single model's score rarely tells you what to ship; you almost always care about the difference $\hat{\mu}_{A-B} = \hat{\mu}_A - \hat{\mu}_B$ between two models.
 
-If you only have each model's summary SE, you fall back to the **unpaired** standard error, $\mathrm{SE}_{A-B} = \sqrt{\mathrm{SE}_A^2 + \mathrm{SE}_B^2}$. That throws away a huge advantage: both models answered the **exact same questions**.
+The simplest way to put an error bar on that gap is to combine the two models' own error bars. This is the **unpaired** standard error, $\mathrm{SE}_{A-B} = \sqrt{\mathrm{SE}_A^2 + \mathrm{SE}_B^2}$. It's the right choice when the models answered different questions, or when all you have is two published scores.
 
-Compute the question-level difference $s_{A-B,i} = s_{A,i} - s_{B,i}$ first, and take its standard error (**paired analysis**):
+But if both models answered the **exact same questions**, it throws away a huge advantage.
+
+Compare them question by question instead. Take the difference on each question, $s_{A-B,i} = s_{A,i} - s_{B,i}$, then compute the standard error of those differences (**paired analysis**). The more the two models agree on what's hard, the more noise cancels, which is the last term here:
 
 $$
 \mathrm{SE}_{A-B,\mathrm{paired}} = \sqrt{\mathrm{SE}_A^2 + \mathrm{SE}_B^2 - 2\,\mathrm{SE}_A\,\mathrm{SE}_B\,\mathrm{Corr}(s_A, s_B)}
 $$
 
-Whenever two models roughly agree on which questions are hard and which are easy ($\mathrm{Corr}(s_A, s_B) > 0$), the shared question difficulty cancels out. And on clustered benchmarks (DROP, MGSM, RACE-H), apply the cluster formula directly to the paired differences (**paired + clustered**).
+Whenever two models roughly agree on which questions are hard and which are easy ($\mathrm{Corr}(s_A, s_B) > 0$), the shared question difficulty cancels out. That's common: [Anthropic reports](https://www.anthropic.com/research/statistical-approach-to-model-evals) correlations between 0.3 and 0.7 for top models on popular evals. Our two small models came in at 0.25 on RACE-H, 0.33 on DROP and 0.51 on MGSM.
+
+On clustered benchmarks (DROP, MGSM, RACE-H), apply the cluster formula directly to the paired differences (**paired + clustered**).
 
 ::: callout-note
-## A detail for the curious: two small slips in the paper
+## A detail for the curious: three small slips in the paper
 
-While checking the worked examples, we spotted two minor slips in the original paper:
+While checking the worked examples, we spotted three minor slips in the original paper. None of them changes its advice:
 
-1. **Page 8 (Section 4.2):** For two models with $U[0,1]$ scores ($\mathrm{Var} = 1/12$ each) and $\rho = 0.5$, the paper states that pairing reduces variance by $1/3$ (from $1/6$ to $1/9$). Exact arithmetic gives $1/6 - 2(1/24) = \mathbf{1/12}$—a **$50\%$** reduction (our simulation gives $49.9\%$). The value $1/9$ corresponds to $\rho = 1/3$.
+1. **Page 8 (Section 4.2):** For two models with $U[0,1]$ scores ($\mathrm{Var} = 1/12$ each) and $\rho = 0.5$, the paper states that pairing reduces variance by $1/3$ (from $1/6$ to $1/9$). Exact arithmetic gives $1/6 - 2(1/24) = \mathbf{1/12}$, a **$50\%$** reduction (our simulation gives $49.9\%$). The value $1/9$ corresponds to $\rho = 1/3$.
 2. **Page 6 (Section 3.3):** For $x_{T=1} \sim U[1/3, 1]$, the text writes that $x_{T=0}$ is rounded to a Bernoulli with $p = 1/4$ (it's $p = 3/4$), though the next sentence gives the right mean ($3/4$) and variance ($3/16$).
+3. **Page 2 (Table 1):** Dreadnought's HumanEval score is printed as 87.7%, but Table 2 says 86.7%. Only 86.7% matches the stated 3.1-point gap, so that's the number we used above.
 :::
 
 ## Power analysis: how many questions do you need?
 
 Before spending GPU hours on an eval, **power analysis** tells you whether the benchmark is even capable of detecting the effect size you care about.
 
-Define $\omega^2 = \mathrm{Var}(x_A - x_B)$ (the question-level variance of the model gap) and $\sigma_A^2, \sigma_B^2$ (each model's average conditional variance). To detect a **Minimum Detectable Effect (MDE)** $\delta$ with Type I error $\alpha$ (usually $0.05$) and power $1-\beta$ (usually $0.80$), the required number of independent questions is:
+The idea is simple: the smaller the gap you want to detect, and the noisier the comparison, the more questions you need. Halving the gap takes *four times* as many.
+
+To write that down, let $\omega^2 = \mathrm{Var}(x_A - x_B)$ be how much the gap varies from question to question, and $\sigma_A^2, \sigma_B^2$ each model's decoding noise, sampled $K_A$ and $K_B$ times. To detect a **Minimum Detectable Effect (MDE)** $\delta$ with false-alarm rate $\alpha$ (usually $0.05$) and a chance $1-\beta$ of catching a real gap (its **power**, usually $0.80$), the required number of independent questions is:
 
 $$
 n = \frac{(z_{\alpha/2} + z_\beta)^2\,(\omega^2 + \sigma_A^2/K_A + \sigma_B^2/K_B)}{\delta^2}
 $$
 
-Inverting for $\delta$ tells you the smallest difference an existing benchmark of size $n$ can reliably detect—and $\omega^2, \sigma_A^2, \sigma_B^2$ can be estimated, on clustered benchmarks too, from pilot resamples ($K > 1$).
+Inverting for $\delta$ tells you the smallest difference an existing benchmark of size $n$ can reliably detect. You can estimate $\omega^2, \sigma_A^2, \sigma_B^2$ from pilot resamples ($K > 1$), on clustered benchmarks too.
 
 ```{=html}
 <figure class="plot-pair column-body-outset" aria-label="Standard error of the model gap by method, and smallest detectable gap by number of questions">
@@ -297,7 +314,15 @@ Inverting for $\delta$ tells you the smallest difference an existing benchmark o
 </figure>
 ```
 
-Two practical lessons jump out of Figure 4:
+**So how many do you need?** To detect a 3-point gap between our two models on RACE-H, about **1,470 questions** with next-token probabilities, or about **3,220** with one sample per question. The paper's own example lands near 1,000, and Miller suggests that as a minimum size for new evals.
+
+The same formula can tell you:
+
+- whether a random subset of a big benchmark is enough, which saves money
+- how many answers to sample per question
+- whether a small benchmark is worth running at all
+
+Two more practical lessons jump out of Figure 4:
 
 - **Pairing pays off a lot.** With clustering done properly on both sides, pairing cuts the variance of the gap by **32%** on RACE-H, **62%** on DROP and **79%** on MGSM. It costs nothing, because both models already answered the same questions.
 - **You still need to cluster.** On DROP, pairing without clustering gives an error bar of 1.20 points when the honest one is 1.68. On MGSM it's 1.86 instead of 2.41.
@@ -314,19 +339,26 @@ The variances in the formula have to be estimated from a small pilot run. On RAC
 To compare two students fairly, give them the *same* exam paper so a brutally hard question affects both equally (pairing). And before printing the exam, check how many questions you need so a genuine 3-point skill gap isn't drowned out by luck (power analysis).
 :::
 
-## The results at a glance
+## So, is Qwen3-1.7B really better?
 
-```{=html}
-<nav class="post-facts" aria-label="Results at a glance">
-  <div class="gsc-head">What we measured on Qwen3</div>
-  <div class="gsc-grid" style="grid-template-columns:repeat(2,minmax(0,1fr))">
-    <a class="gsc-tile" href="#clustered-questions-why-naive-error-bars-collapse"><b>2.04×</b><span>as wide: MGSM error bars once clustered (1.7B)</span><small>Clustered standard errors</small></a>
-    <a class="gsc-tile" href="#dont-touch-the-thermostat"><b>2.71×</b><span>the variance of next-token probabilities when going greedy (0.6B)</span><small>Don't touch the thermostat</small></a>
-    <a class="gsc-tile" href="#comparing-two-models-paired-differences-are-free"><b>79%</b><span>less variance on MGSM from pairing the models</span><small>Paired differences</small></a>
-    <a class="gsc-tile" href="#power-analysis-how-many-questions-do-you-need"><b>1.94 points</b><span>smallest gap RACE-H can reliably detect</span><small>Power analysis</small></a>
-  </div>
-</nav>
-```
+Yes, on all three benchmarks. Here is everything put together: paired, clustered, with standard errors in brackets.
+
+::: table-scroll
+| Benchmark | Qwen3-0.6B | Qwen3-1.7B | Lead | 95% range |
+|---|---:|---:|---:|---:|
+| **RACE-H** | 39.6 (0.5) | 70.2 (0.7) | +30.5 | +29.2 to +31.9 |
+| **DROP** | 10.7 (1.4) | 29.9 (2.3) | +19.2 | +15.9 to +22.4 |
+| **MGSM** | 24.2 (3.4) | 38.2 (4.0) | +14.0 | +9.3 to +18.7 |
+:::
+
+None of the ranges comes near zero, so luck with the questions is not a believable explanation. That's no surprise for a model nearly three times the size. **The useful part is the width of the ranges.** On RACE-H we know the lead to within about a point and a half. On MGSM it's closer to five, even though 600 questions sounds like plenty. With error bars like that, a 3-point lead on our MGSM subset could easily have been luck.
+
+## How to report your own evals
+
+A few extra numbers let readers judge a result for themselves:
+
+- **For each score:** the standard error in brackets, the number of questions, and the number of clusters if questions come in groups.
+- **For each comparison:** the gap, its 95% range, and the correlation between the two models' scores.
 
 ## Cheat sheet
 
@@ -340,13 +372,13 @@ $\mathrm{SE}_{\mathrm{C.L.T.}}$
 :   Sample SD of question scores divided by $\sqrt{n}$. Works for binary *and* fractional scores.
 
 $\mathrm{SE}_{\mathrm{Bernoulli}}$
-:   $\sqrt{\bar{s}(1-\bar{s})/n}$. Exact for binary $\{0,1\}$ scores; overly conservative on F1 or probabilities.
+:   $\sqrt{\bar{s}(1-\bar{s})/n}$. Exact for binary $\{0,1\}$ scores; too wide on F1 or probabilities.
 
 $\mathrm{SE}_{\mathrm{clustered}}$
 :   Adds within-cluster residual covariance to $\mathrm{SE}_{\mathrm{C.L.T.}}^2$. Required for passage-based or translated evals.
 
 Pooled SE (avoid)
-:   Computing SE over all $Kn$ resampled answers as if independent. Anti-conservative; coverage collapses as $K$ grows.
+:   Computing SE over all $Kn$ resampled answers as if independent. Makes error bars too narrow, and it gets worse as $K$ grows.
 :::
 
 ::: hw
@@ -369,8 +401,8 @@ MDE ($\delta$)
 ::: post-tldr
 **The ideas to remember**
 
-1.  **Report $n$ and $\mathrm{SE}_{\mathrm{C.L.T.}}$** on every eval—never $\mathrm{SE}_{\mathrm{Bernoulli}}$ on fractional metrics like F1 or probabilities.
-2.  **Cluster whenever questions share a passage or source problem** (DROP, RACE, MGSM); naive error bars can be 2–3 times too narrow.
+1.  **Put an error bar on every score**, and report how many questions it came from. Don't use $\mathrm{SE}_{\mathrm{Bernoulli}}$ on fractional scores like F1 or probabilities.
+2.  **Use the clustered error bar whenever questions share a passage or source problem** (DROP, RACE, MGSM). The basic one can be 2–3 times too narrow.
 3.  **Shrink decoding noise with next-token probabilities or $K$ resamples** (averaged per question, never pooled across $Kn$).
 4.  **Don't touch the thermostat:** $T=0$ can shift your score, and the noise it leaves can't be averaged away.
 5.  **Always pair model comparisons and check your MDE first** before trusting a small benchmark to resolve a 2–3 point gap.
@@ -378,15 +410,16 @@ MDE ($\delta$)
 
 ## Back to where we started
 
-Look back at that model release table from the opening paragraph. Now you have a picture behind every number: the bolded `+3.1%` on a 164-question benchmark isn't a victory until its paired confidence interval clears zero; a `2,500`-question multilingual eval really only has `250` independent clusters; and a greedy `T=0` score isn't "cleaner"—it can shift the result, and it's noisier than next-token probabilities.
+Look back at that model release table from the opening paragraph. Now you have a picture behind every number: the bolded 3.1-point lead on a 164-question benchmark isn't a victory until its paired confidence interval clears zero; a 2,500-question multilingual eval really has only 250 independent problems; and a greedy $T=0$ score isn't "cleaner", because it can shift the result and it's noisier than next-token probabilities.
 
 Stop bolding noise. Add error bars, pair your models, cluster your passages, and treat your evals like the experiments they are.
 
 ## Further reading
 
--   [Adding Error Bars to Evals: A Statistical Approach to Language Model Evaluations](https://arxiv.org/abs/2411.00640) (Evan Miller, 2024): the primary paper reproduced in this post—short, crystal clear, and full of practical recommendations.
--   [When Should You Adjust Standard Errors for Clustering?](https://doi.org/10.1093/qje/qjac038) (Abadie et al., 2022): the econometrics foundation behind clustered standard errors and cluster-robust inference.
--   [With Little Power Comes Great Responsibility](https://arxiv.org/abs/2010.06595) (Card et al., 2020): an early empirical audit showing how many NLP benchmarks are underpowered for the deltas papers claim.
--   [Quantifying Variance in Evaluation Benchmarks](https://arxiv.org/abs/2406.10229) (Madaan et al., 2024): complementary empirical study of variance across LLM benchmarks and evaluation setups.
+-   [Adding Error Bars to Evals: A Statistical Approach to Language Model Evaluations](https://arxiv.org/abs/2411.00640) (Evan Miller, 2024): the primary paper reproduced in this post. It's short, crystal clear, and full of practical recommendations.
+-   [A statistical approach to model evaluations](https://www.anthropic.com/research/statistical-approach-to-model-evals) (Anthropic, 2024): the short official summary of the same paper, with almost no formulas.
+-   [When Should You Adjust Standard Errors for Clustering?](https://doi.org/10.1093/qje/qjac038) (Abadie et al., 2022): a closer look at when clustering is needed, and when it isn't.
+-   [With Little Power Comes Great Responsibility](https://arxiv.org/abs/2010.06595) (Card et al., 2020): shows that many NLP experiments are too small to detect the improvements they claim.
+-   [Quantifying Variance in Evaluation Benchmarks](https://arxiv.org/abs/2406.10229) (Madaan et al., 2024): measures how much benchmark scores move, for example between training seeds.
 
 *All figures come from our own simulations and Qwen3 runs, except the published numbers marked in Figure 2.*
