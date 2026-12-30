@@ -21,52 +21,53 @@
 
 
 
-<p>A new model release lands in your feed. You scroll to the benchmark table, scan the <strong>bold</strong> numbers in each row, and see Model A beating Model B by 3.1 points on HumanEval and 2.7 points on MGSM, while losing by 2.5 points on MATH. Two out of three wins—so Model A is better, right?</p>
-<p>Almost everyone in ML reads eval tables this way, and almost nobody asks whether those 3 points are a real capability jump or a coin flip. In <em>“Adding Error Bars to Evals: A Statistical Approach to Language Model Evaluations”</em> (<a href="https://arxiv.org/abs/2411.00640">arXiv:2411.00640</a>), Anthropic’s Evan Miller shows that treating a benchmark as a deterministic scoreboard can get the answer backwards—and that a handful of classical statistical tools turns noisy eval tables into real experiments.</p>
-<p>In this post, we’ll open up that statistical framework one piece at a time: <em>what</em> each estimator measures, <em>why</em> naive shortcuts break, and <em>how</em> everything holds up when we test it from scratch—first in simulations where we know the right answer, then by evaluating <strong><code>Qwen3-0.6B</code></strong> and <strong><code>Qwen3-1.7B</code></strong> on three benchmarks: <strong>RACE-H</strong>, <strong>DROP</strong>, and <strong>MGSM</strong>.</p>
+<p>A new model release lands in your feed. You scroll to the benchmark table, scan the <strong>bold</strong> numbers in each row, and see Model A beating Model B by 3.1 points on HumanEval and 2.7 points on MGSM, while losing by 2.5 points on MATH. Two out of three wins, so Model A is better, right?</p>
+<p>It’s easy to read eval tables this way, and just as easy to forget to ask whether those 3 points are a real capability jump or a coin flip. In <em>“Adding Error Bars to Evals: A Statistical Approach to Language Model Evaluations”</em> (<a href="https://arxiv.org/abs/2411.00640">arXiv:2411.00640</a>), Anthropic’s Evan Miller shows that treating a benchmark as a deterministic scoreboard can get the answer backwards. A handful of classical statistical tools can turn those noisy tables into real experiments.</p>
+<p>In this post, we’ll open up that statistical framework one piece at a time: <em>what</em> each estimator measures, <em>why</em> naive shortcuts break, and <em>how</em> everything holds up when we test it from scratch. We start with simulations where we know the right answer, then evaluate <strong><code>Qwen3-0.6B</code></strong> and <strong><code>Qwen3-1.7B</code></strong> on three benchmarks: <strong>RACE-H</strong>, <strong>DROP</strong>, and <strong>MGSM</strong>.</p>
 <p>By the end, <strong>clustered standard errors</strong>, <strong>variance decomposition</strong>, <strong>paired differences</strong>, and <strong>Minimum Detectable Effect</strong> should feel concrete.</p>
 <section id="the-misconception-an-eval-is-a-sample-not-the-truth" class="level2">
 <h2 class="anchored" data-anchor-id="the-misconception-an-eval-is-a-sample-not-the-truth">The misconception: an eval is a sample, not the truth</h2>
 <p>Start with the one mental shift that makes everything else click. A benchmark of 164 coding problems or 3,498 reading-comprehension questions is <strong>not</strong> the entire universe of coding or reading comprehension. It is a finite sample drawn at random from a hypothetical, infinite <strong>super-population</strong> of questions.</p>
-<p>That single assumption changes what a benchmark score means. The average score <img src="https://latex.codecogs.com/png.latex?%5Cbar%7Bs%7D"> you observe on a benchmark is only an <em>estimate</em> <img src="https://latex.codecogs.com/png.latex?%5Chat%7B%5Cmu%7D"> of the model’s true super-population score <img src="https://latex.codecogs.com/png.latex?%5Cmu">. Like any sample estimate, it carries uncertainty—and if you don’t measure that uncertainty, you cannot tell a real gain from luck.</p>
+<p>That single assumption changes what a benchmark score means. The average score <img src="https://latex.codecogs.com/png.latex?%5Cbar%7Bs%7D"> you observe on a benchmark is only an <em>estimate</em> <img src="https://latex.codecogs.com/png.latex?%5Chat%7B%5Cmu%7D"> of the model’s true super-population score <img src="https://latex.codecogs.com/png.latex?%5Cmu">. Like any sample estimate, it carries uncertainty. If you don’t measure that uncertainty, you cannot tell a real gain from luck.</p>
 <p>Take a fictional matchup (borrowed from the paper) between two models, <strong>Galleon</strong> and <strong>Dreadnought</strong>, across three real benchmarks:</p>
 <div class="table-scroll">
 <table class="caption-top table">
 <thead>
 <tr class="header">
 <th>Benchmark</th>
-<th style="text-align: right;">Questions (<img src="https://latex.codecogs.com/png.latex?n">)</th>
 <th style="text-align: right;">Galleon</th>
 <th style="text-align: right;">Dreadnought</th>
-<th style="text-align: right;">Difference</th>
+<th style="text-align: right;">Gap</th>
+<th style="text-align: right;">95% range</th>
 </tr>
 </thead>
 <tbody>
 <tr class="odd">
-<td>MATH</td>
-<td style="text-align: right;">5,000</td>
+<td>MATH (5,000 questions)</td>
 <td style="text-align: right;"><strong>65.5%</strong></td>
 <td style="text-align: right;">63.0%</td>
-<td style="text-align: right;">+2.5%</td>
+<td style="text-align: right;">+2.5</td>
+<td style="text-align: right;">+1.2 to +3.8</td>
 </tr>
 <tr class="even">
-<td>HumanEval</td>
-<td style="text-align: right;">164</td>
+<td>HumanEval (164 questions)</td>
 <td style="text-align: right;">83.6%</td>
 <td style="text-align: right;"><strong>86.7%</strong></td>
-<td style="text-align: right;">−3.1%</td>
+<td style="text-align: right;">−3.1</td>
+<td style="text-align: right;">−7.2 to +1.0</td>
 </tr>
 <tr class="odd">
-<td>MGSM</td>
-<td style="text-align: right;">2,500</td>
+<td>MGSM (2,500 questions)</td>
 <td style="text-align: right;">75.3%</td>
 <td style="text-align: right;"><strong>78.0%</strong></td>
-<td style="text-align: right;">−2.7%</td>
+<td style="text-align: right;">−2.7</td>
+<td style="text-align: right;">−6.1 to +0.7</td>
 </tr>
 </tbody>
 </table>
 </div>
-<p>By leaderboard rules, Dreadnought wins two of three. Yet once you attach proper standard errors (which we’ll build up over the next four sections), <strong>the conclusion flips</strong>: Galleon’s <img src="https://latex.codecogs.com/png.latex?+2.5%5C%25"> lead on MATH (<img src="https://latex.codecogs.com/png.latex?n%20=%205%7B,%7D000">) is statistically significant (<img src="https://latex.codecogs.com/png.latex?z%20=%203.57">), while Dreadnought’s leads on HumanEval (<img src="https://latex.codecogs.com/png.latex?n%20=%20164">) and MGSM (<img src="https://latex.codecogs.com/png.latex?250"> translated question clusters) are indistinguishable from noise.</p>
+<p>By leaderboard rules, Dreadnought wins two of three. Now look at the last column. It’s the <strong>95% confidence interval</strong>: the range of true gaps that fit the data, in points. We’ll build up how to compute it over the next few sections.</p>
+<p><strong>The conclusion flips.</strong> Galleon’s lead on MATH stays above zero across the whole range, so luck is an unlikely explanation. Dreadnought’s leads on HumanEval and MGSM both have ranges that cross zero, so they could easily be luck.</p>
 <div class="callout callout-style-default callout-tip callout-titled">
 <div class="callout-header d-flex align-content-center">
 <div class="callout-icon-container">
@@ -77,22 +78,15 @@
 </div>
 </div>
 <div class="callout-body-container callout-body">
-<p>An eval is a printed exam drawn from an infinite question bank. A student’s grade on today’s 20-question quiz isn’t their true mastery of the subject—it’s a noisy reading of it. We’ll keep this exam-bank picture through the rest of the post.</p>
+<p>An eval is a printed exam drawn from an infinite question bank. A student’s grade on today’s 20-question quiz isn’t their true mastery of the subject. It’s a noisy reading of it. We’ll keep this exam-bank picture through the rest of the post.</p>
 </div>
 </div>
 </section>
 <section id="what-we-ran" class="level2">
 <h2 class="anchored" data-anchor-id="what-we-ran">What we ran</h2>
-<p>To put these ideas to the test, we ran both Qwen3 models on three benchmarks, always on whole groups of related questions:</p>
+<p>To put these ideas to the test, we ran both <a href="https://arxiv.org/abs/2505.09388">Qwen3 models</a> on three benchmarks, always on whole groups of related questions:</p>
 <div class="table-scroll">
 <table class="caption-top table">
-<colgroup>
-<col style="width: 16%">
-<col style="width: 22%">
-<col style="width: 16%">
-<col style="width: 22%">
-<col style="width: 22%">
-</colgroup>
 <thead>
 <tr class="header">
 <th>Benchmark</th>
@@ -104,21 +98,21 @@
 </thead>
 <tbody>
 <tr class="odd">
-<td><strong>RACE-H</strong> (multiple choice)</td>
+<td><strong><a href="https://arxiv.org/abs/1704.04683">RACE-H</a></strong> (multiple choice)</td>
 <td style="text-align: right;">3,498</td>
 <td>1,045 passages</td>
 <td style="text-align: right;">39.6%</td>
 <td style="text-align: right;">70.2%</td>
 </tr>
 <tr class="even">
-<td><strong>DROP</strong> (short answers, F1)</td>
+<td><strong><a href="https://arxiv.org/abs/1903.00161">DROP</a></strong> (short answers, F1)</td>
 <td style="text-align: right;">1,328</td>
 <td>80 passages</td>
 <td style="text-align: right;">10.7%</td>
 <td style="text-align: right;">29.9%</td>
 </tr>
 <tr class="odd">
-<td><strong>MGSM</strong> (math, 10 languages)</td>
+<td><strong><a href="https://arxiv.org/abs/2210.03057">MGSM</a></strong> (math, 10 languages)</td>
 <td style="text-align: right;">600</td>
 <td>60 problems</td>
 <td style="text-align: right;">24.2%</td>
@@ -127,20 +121,22 @@
 </tbody>
 </table>
 </div>
-<p>RACE-H is the full test set, scored by the probability each model puts on the right letter among A–D. DROP and MGSM are random subsets. Don’t read these as official scores: we cut DROP passages at 2,800 characters and capped MGSM answers at 160 tokens to keep the runs small, which may have lowered both models’ results. What we care about here is the <em>error bars</em>.</p>
+<p><strong>How we scored them.</strong> RACE-H is the full test set. Instead of asking for an answer, we read off the probability each model puts on the right letter among A–D. That’s called a <strong>next-token probability</strong>, and it gives a score between 0 and 1 rather than right or wrong. DROP and MGSM are random subsets, answered in the usual way.</p>
+<p><strong>Don’t read these as official scores.</strong> We cut DROP passages at 2,800 characters and capped MGSM answers at 160 tokens to keep the runs small, which may have lowered both models’ results. What we care about here is the <em>error bars</em>.</p>
 <p>We also ran thousands of simulated evals, where the true score is known, to check whether each formula tells the truth.</p>
 </section>
 <section id="independent-questions-clt-beats-the-bernoulli-shortcut" class="level2 page-columns page-full">
 <h2 class="anchored" data-anchor-id="independent-questions-clt-beats-the-bernoulli-shortcut">Independent questions: CLT beats the Bernoulli shortcut</h2>
-<p>Suppose an eval draws <img src="https://latex.codecogs.com/png.latex?n"> questions independently from the question bank. Write the observed score on question <img src="https://latex.codecogs.com/png.latex?i"> as the sum of its true question-level mean <img src="https://latex.codecogs.com/png.latex?x_i"> and zero-mean decoding noise <img src="https://latex.codecogs.com/png.latex?%5Cepsilon_i">:</p>
+<p>Ask a model the same question twice and you may get two different answers. So the score on any question has two parts: how well the model does on that question <em>on average</em>, and the luck of this particular answer.</p>
+<p>For question <img src="https://latex.codecogs.com/png.latex?i">, call the average <img src="https://latex.codecogs.com/png.latex?x_i"> and the luck <img src="https://latex.codecogs.com/png.latex?%5Cepsilon_i"> (also known as <strong>decoding noise</strong>). The score <img src="https://latex.codecogs.com/png.latex?s_i"> is their sum:</p>
 <p><img src="https://latex.codecogs.com/png.latex?%0As_i%20=%20x_i%20+%20%5Cepsilon_i,%20%5Cqquad%20%5Cmathrm%7BVar%7D(%5Cepsilon_i)%20=%20%5Csigma_i%5E2%0A"></p>
-<p>We want to quantify the uncertainty around the sample mean <img src="https://latex.codecogs.com/png.latex?%5Chat%7B%5Cmu%7D%20=%20%5Cbar%7Bs%7D">. By the <strong>Central Limit Theorem (CLT)</strong>, the standard error of <img src="https://latex.codecogs.com/png.latex?%5Cbar%7Bs%7D"> is simply the sample standard deviation divided by <img src="https://latex.codecogs.com/png.latex?%5Csqrt%7Bn%7D">:</p>
+<p>Now we want to know how far the average score <img src="https://latex.codecogs.com/png.latex?%5Cbar%7Bs%7D"> might be from the truth. That’s the <strong>standard error (SE)</strong>. It gets bigger when scores vary a lot from question to question, and smaller when you ask more questions. If the <img src="https://latex.codecogs.com/png.latex?n"> questions are independent, the <strong>Central Limit Theorem (CLT)</strong> says it’s the standard deviation of the scores divided by <img src="https://latex.codecogs.com/png.latex?%5Csqrt%7Bn%7D">:</p>
 <p><img src="https://latex.codecogs.com/png.latex?%0A%5Cmathrm%7BSE%7D_%7B%5Cmathrm%7BC.L.T.%7D%7D%20=%20%5Csqrt%7B%5Cfrac%7B1%7D%7Bn(n-1)%7D%5Csum_%7Bi=1%7D%5E%7Bn%7D(s_i%20-%20%5Cbar%7Bs%7D)%5E2%7D%0A"></p>
-<p>A 95% confidence interval follows immediately as <img src="https://latex.codecogs.com/png.latex?%5Cbar%7Bs%7D%20%5Cpm%201.96%20%5Ctimes%20%5Cmathrm%7BSE%7D_%7B%5Cmathrm%7BC.L.T.%7D%7D">. You don’t need bootstrapping unless you have a complex estimator or sampling scheme.</p>
+<p>The 95% confidence interval for a score is then <img src="https://latex.codecogs.com/png.latex?%5Cbar%7Bs%7D%20%5Cpm%201.96%20%5Ctimes%20%5Cmathrm%7BSE%7D_%7B%5Cmathrm%7BC.L.T.%7D%7D">. You don’t need bootstrapping unless you have a complex estimator or sampling scheme.</p>
 <section id="why-the-bernoulli-shortcut-goes-wrong-on-fractional-scores" class="level3 page-columns page-full">
 <h3 class="anchored" data-anchor-id="why-the-bernoulli-shortcut-goes-wrong-on-fractional-scores">Why the Bernoulli shortcut goes wrong on fractional scores</h3>
 <p>When every question is strictly pass/fail (<img src="https://latex.codecogs.com/png.latex?s_i%20%5Cin%20%5C%7B0,%201%5C%7D">), <img src="https://latex.codecogs.com/png.latex?%5Cmathrm%7BSE%7D_%7B%5Cmathrm%7BC.L.T.%7D%7D"> reduces to the familiar Bernoulli formula, <img src="https://latex.codecogs.com/png.latex?%5Cmathrm%7BSE%7D_%7B%5Cmathrm%7BBernoulli%7D%7D%20=%20%5Csqrt%7B%5Cbar%7Bs%7D(1-%5Cbar%7Bs%7D)/n%7D">.</p>
-<p>The trap is using <img src="https://latex.codecogs.com/png.latex?%5Cmathrm%7BSE%7D_%7B%5Cmathrm%7BBernoulli%7D%7D"> on <strong>fractional scores</strong>—like token-level F1 on DROP or continuous next-token probabilities in <img src="https://latex.codecogs.com/png.latex?%5B0,%201%5D">. (The Llama 3 technical report is <a href="https://arxiv.org/abs/2411.00640">one example</a>.) For a fixed mean in <img src="https://latex.codecogs.com/png.latex?%5B0,%201%5D">, a <img src="https://latex.codecogs.com/png.latex?%5C%7B0,%201%5C%7D"> variable has the <em>maximum possible</em> variance, so <strong><img src="https://latex.codecogs.com/png.latex?%5Cmathrm%7BSE%7D_%7B%5Cmathrm%7BBernoulli%7D%7D"> systematically overstates your uncertainty</strong> whenever scores live between 0 and 1.</p>
+<p>The trap is using <img src="https://latex.codecogs.com/png.latex?%5Cmathrm%7BSE%7D_%7B%5Cmathrm%7BBernoulli%7D%7D"> on <strong>fractional scores</strong>, like token-level F1 on DROP or continuous next-token probabilities in <img src="https://latex.codecogs.com/png.latex?%5B0,%201%5D">. (Miller points out that the <a href="https://arxiv.org/abs/2407.21783">Llama 3 report</a> does this.) For a fixed mean in <img src="https://latex.codecogs.com/png.latex?%5B0,%201%5D">, a <img src="https://latex.codecogs.com/png.latex?%5C%7B0,%201%5C%7D"> variable has the <em>maximum possible</em> variance, so <strong><img src="https://latex.codecogs.com/png.latex?%5Cmathrm%7BSE%7D_%7B%5Cmathrm%7BBernoulli%7D%7D"> systematically overstates your uncertainty</strong> whenever scores live between 0 and 1.</p>
 <figure class="plot-pair column-body-outset figure" aria-label="Bernoulli SE inflation on fractional scores, and MGSM accuracy by language">
   <div class="plots">
     <div>
@@ -165,14 +161,14 @@
 </section>
 <section id="clustered-questions-why-naive-error-bars-collapse" class="level2 page-columns page-full">
 <h2 class="anchored" data-anchor-id="clustered-questions-why-naive-error-bars-collapse">Clustered questions: why naive error bars collapse</h2>
-<p>Overstating error bars with <img src="https://latex.codecogs.com/png.latex?%5Cmathrm%7BSE%7D_%7B%5Cmathrm%7BBernoulli%7D%7D"> is annoying, but the opposite error—<strong>understating</strong> them—is dangerous. And it happens automatically on every benchmark where questions are drawn in groups, or <strong>clusters</strong>.</p>
+<p>Overstating error bars with <img src="https://latex.codecogs.com/png.latex?%5Cmathrm%7BSE%7D_%7B%5Cmathrm%7BBernoulli%7D%7D"> is annoying, but <strong>understating</strong> them is dangerous. It can happen whenever a benchmark’s questions come in groups, or <strong>clusters</strong>.</p>
 <p>Think about how real benchmarks are built:</p>
 <ul>
 <li><strong>DROP</strong> and <strong>RACE-H</strong> ask multiple questions about the same reading passage (~16 questions per passage in DROP; ~3.3 in RACE-H).</li>
 <li><strong>MGSM</strong> translates the exact same 250 grade-school math problems into 10 languages (2,500 rows, but only 250 underlying problem clusters).</li>
 </ul>
 <p>If a model misreads one passage in DROP, or can’t solve a math word problem across several languages in MGSM, those errors move together. The independence assumption of the CLT breaks, and naive <img src="https://latex.codecogs.com/png.latex?%5Cmathrm%7BSE%7D_%7B%5Cmathrm%7BC.L.T.%7D%7D"> treats correlated copies as fresh evidence.</p>
-<p>The fix, borrowed from econometrics, is the <strong>cluster-adjusted standard error</strong>:</p>
+<p>The fix, borrowed from econometrics, is the <strong>clustered standard error</strong>. In words: start with the basic error bar, then add a correction for how often questions in the same group are right or wrong <em>together</em>:</p>
 <p><img src="https://latex.codecogs.com/png.latex?%0A%5Cmathrm%7BSE%7D_%7B%5Cmathrm%7Bclustered%7D%7D%20=%20%5Csqrt%7B%5Cmathrm%7BSE%7D_%7B%5Cmathrm%7BC.L.T.%7D%7D%5E2%20+%20%5Cfrac%7B1%7D%7Bn%5E2%7D%5Csum_c%20%5Csum_i%20%5Csum_%7Bj%20%5Cneq%20i%7D(s_%7Bi,c%7D%20-%20%5Cbar%7Bs%7D)(s_%7Bj,c%7D%20-%20%5Cbar%7Bs%7D)%7D%0A"></p>
 <p>The extra triple sum measures how much residuals within the same cluster <img src="https://latex.codecogs.com/png.latex?c"> move in the same direction. It acts as a <strong>sliding scale</strong>: if scores inside a cluster are uncorrelated, the cross-terms average to zero and you get <img src="https://latex.codecogs.com/png.latex?%5Cmathrm%7BSE%7D_%7B%5Cmathrm%7BC.L.T.%7D%7D"> back; if they are perfectly correlated, each cluster collapses to a single independent observation.</p>
 <figure class="plot-pair column-body-outset figure" aria-label="Coverage of clustered and naive intervals, and clustered to naive SE ratios on real benchmarks">
@@ -233,7 +229,8 @@
 </table>
 </div>
 <p>(The RACE-H row uses pass/fail scores from each model’s top choice, so it’s comparable with the other rows.)</p>
-<p><strong>On DROP and MGSM, skipping this step makes our error bars about half as wide as they should be.</strong> On RACE-H, with only about three questions per passage, it barely matters. You can’t tell which case you’re in until you compute it.</p>
+<p><strong>On DROP and MGSM, skipping this step makes our error bars about half as wide as they should be.</strong> On RACE-H it barely matters: there are only about three questions per passage, and ratios this close to 1 (even the 0.96×) mean clustering has no clear effect. You can’t tell which case you’re in until you compute it.</p>
+<p>This cuts both ways for published results. Miller notes that the Llama 3 report’s error bars are likely too <em>wide</em> on fractional scores, but too <em>narrow</em> on reading comprehension, because they ignore clustering.</p>
 <div class="callout callout-style-default callout-tip callout-titled">
 <div class="callout-header d-flex align-content-center">
 <div class="callout-icon-container">
@@ -248,14 +245,14 @@
 </div>
 </div>
 </section>
-<section id="how-variance-nestsand-how-to-shrink-it" class="level2">
-<h2 class="anchored" data-anchor-id="how-variance-nestsand-how-to-shrink-it">How variance nests—and how to shrink it</h2>
-<p>Now that we can measure uncertainty honestly, how do we make it smaller? By the law of total variance, the variance of <img src="https://latex.codecogs.com/png.latex?%5Chat%7B%5Cmu%7D"> splits into two additive pieces:</p>
+<section id="how-variance-nests-and-how-to-shrink-it" class="level2">
+<h2 class="anchored" data-anchor-id="how-variance-nests-and-how-to-shrink-it">How variance nests, and how to shrink it</h2>
+<p>Now that we can measure uncertainty honestly, how do we make it smaller? It helps to see where it comes from. <strong>Variance</strong> is just the standard error squared, and it splits into two pieces: how much <em>questions</em> differ from each other, <img src="https://latex.codecogs.com/png.latex?%5Cmathrm%7BVar%7D(x)">, and how much <em>answers to the same question</em> differ, <img src="https://latex.codecogs.com/png.latex?%5Cmathbb%7BE%7D%5B%5Csigma_i%5E2%5D">. Asking more questions shrinks both:</p>
 <p><img src="https://latex.codecogs.com/png.latex?%0A%5Cmathrm%7BVar%7D(%5Chat%7B%5Cmu%7D)%20=%20%5Cfrac%7B%5Cmathrm%7BVar%7D(x)%20+%20%5Cmathbb%7BE%7D%5B%5Csigma_i%5E2%5D%7D%7Bn%7D%0A"></p>
 <p>Here is how those sources of noise nest inside an evaluation:</p>
 <figure class="post-stack figure" aria-label="How sources of variance nest in an LLM evaluation">
   <div class="gs-box gs-l1">
-    <div class="gs-head"><span class="gs-name">Super-population of questions</span><span class="gs-where">immutable Var(x) — shrink only by growing n or pairing models</span></div>
+    <div class="gs-head"><span class="gs-name">Super-population of questions</span><span class="gs-where">immutable Var(x): shrink only by growing n or pairing models</span></div>
     <div class="gs-box gs-l2">
       <div class="gs-head"><span class="gs-name">Clusters (passages, translated problems)</span><span class="gs-where">captured by SE_clustered</span></div>
       <div class="gs-box gs-l3">
@@ -277,6 +274,7 @@
 <li><strong>Resampling <img src="https://latex.codecogs.com/png.latex?K"> times.</strong> Generate <img src="https://latex.codecogs.com/png.latex?K"> answers per question, average their scores into a single question-level mean <img src="https://latex.codecogs.com/png.latex?s_i">, and compute <img src="https://latex.codecogs.com/png.latex?%5Cmathrm%7BSE%7D_%7B%5Cmathrm%7BC.L.T.%7D%7D"> across the <img src="https://latex.codecogs.com/png.latex?n"> question means. Conditional variance drops by <img src="https://latex.codecogs.com/png.latex?1/K">. Once <img src="https://latex.codecogs.com/png.latex?%5Cmathbb%7BE%7D%5B%5Csigma_i%5E2%5D/K%20%5Cll%20%5Cmathrm%7BVar%7D(x)">, adding more resamples barely moves the needle.</li>
 <li><strong>Next-token probabilities.</strong> For single-token multiple-choice evals without chain-of-thought, skip sampling altogether and score each question by <img src="https://latex.codecogs.com/png.latex?p_i">, the probability the model puts on the correct option. That sets <img src="https://latex.codecogs.com/png.latex?%5Cepsilon_i%20=%200"> and hits the <img src="https://latex.codecogs.com/png.latex?K%20%5Cto%20%5Cinfty"> variance floor in one forward pass.</li>
 </ul>
+<p><strong>Which one should you use?</strong> If the model reasons step by step before answering, sample several answers and average them. If it answers in a single token, use its probabilities: you get the best possible precision without sampling at all.</p>
 <p><strong>The pooled-SE trap:</strong> never pool all <img src="https://latex.codecogs.com/png.latex?Kn"> resampled answers into one flat array and divide by <img src="https://latex.codecogs.com/png.latex?%5Csqrt%7BKn%7D">. Multiple answers to the same question are not independent, so the pooled SE shrinks artificially as <img src="https://latex.codecogs.com/png.latex?1/%5Csqrt%7BK%7D"> while the true SE hits a floor at <img src="https://latex.codecogs.com/png.latex?%5Csqrt%7B%5Cmathrm%7BVar%7D(x)/n%7D">.</p>
 </section>
 <section id="dont-touch-the-thermostat" class="level2 page-columns page-full">
@@ -289,7 +287,7 @@
 <li><strong>The score itself moves.</strong> If the probabilities are spread evenly from <img src="https://latex.codecogs.com/png.latex?1/3"> to 1, rounding lifts the average from 66.7% to 75.0%.</li>
 </ol>
 <p>With four options, as in RACE-H, greedy picks whichever option is most likely, even if that’s only 35%. The rounding works the same way, just without a fixed 50% cutoff.</p>
-<p>We tested both resampling and the thermostat effect on <strong>all 3,498 questions of RACE-H</strong> using exact next-token probabilities from <code>Qwen3-0.6B</code> and <code>Qwen3-1.7B</code>:</p>
+<p>We tested both resampling and the thermostat effect on <strong>all 3,498 questions of RACE-H</strong> using exact next-token probabilities from <code>Qwen3-0.6B</code> and <code>Qwen3-1.7B</code>. For the repeated samples, we drew answers at random from those probabilities instead of running the models again:</p>
 <figure class="plot-pair column-body-outset figure" aria-label="Resampling on RACE-H, and variance of each scoring method relative to next-token probabilities">
   <div class="plots">
     <div>
@@ -328,24 +326,27 @@
 <section id="comparing-two-models-paired-differences-are-free" class="level2">
 <h2 class="anchored" data-anchor-id="comparing-two-models-paired-differences-are-free">Comparing two models: paired differences are free</h2>
 <p>A single model’s score rarely tells you what to ship; you almost always care about the difference <img src="https://latex.codecogs.com/png.latex?%5Chat%7B%5Cmu%7D_%7BA-B%7D%20=%20%5Chat%7B%5Cmu%7D_A%20-%20%5Chat%7B%5Cmu%7D_B"> between two models.</p>
-<p>If you only have each model’s summary SE, you fall back to the <strong>unpaired</strong> standard error, <img src="https://latex.codecogs.com/png.latex?%5Cmathrm%7BSE%7D_%7BA-B%7D%20=%20%5Csqrt%7B%5Cmathrm%7BSE%7D_A%5E2%20+%20%5Cmathrm%7BSE%7D_B%5E2%7D">. That throws away a huge advantage: both models answered the <strong>exact same questions</strong>.</p>
-<p>Compute the question-level difference <img src="https://latex.codecogs.com/png.latex?s_%7BA-B,i%7D%20=%20s_%7BA,i%7D%20-%20s_%7BB,i%7D"> first, and take its standard error (<strong>paired analysis</strong>):</p>
+<p>The simplest way to put an error bar on that gap is to combine the two models’ own error bars. This is the <strong>unpaired</strong> standard error, <img src="https://latex.codecogs.com/png.latex?%5Cmathrm%7BSE%7D_%7BA-B%7D%20=%20%5Csqrt%7B%5Cmathrm%7BSE%7D_A%5E2%20+%20%5Cmathrm%7BSE%7D_B%5E2%7D">. It’s the right choice when the models answered different questions, or when all you have is two published scores.</p>
+<p>But if both models answered the <strong>exact same questions</strong>, it throws away a huge advantage.</p>
+<p>Compare them question by question instead. Take the difference on each question, <img src="https://latex.codecogs.com/png.latex?s_%7BA-B,i%7D%20=%20s_%7BA,i%7D%20-%20s_%7BB,i%7D">, then compute the standard error of those differences (<strong>paired analysis</strong>). The more the two models agree on what’s hard, the more noise cancels, which is the last term here:</p>
 <p><img src="https://latex.codecogs.com/png.latex?%0A%5Cmathrm%7BSE%7D_%7BA-B,%5Cmathrm%7Bpaired%7D%7D%20=%20%5Csqrt%7B%5Cmathrm%7BSE%7D_A%5E2%20+%20%5Cmathrm%7BSE%7D_B%5E2%20-%202%5C,%5Cmathrm%7BSE%7D_A%5C,%5Cmathrm%7BSE%7D_B%5C,%5Cmathrm%7BCorr%7D(s_A,%20s_B)%7D%0A"></p>
-<p>Whenever two models roughly agree on which questions are hard and which are easy (<img src="https://latex.codecogs.com/png.latex?%5Cmathrm%7BCorr%7D(s_A,%20s_B)%20%3E%200">), the shared question difficulty cancels out. And on clustered benchmarks (DROP, MGSM, RACE-H), apply the cluster formula directly to the paired differences (<strong>paired + clustered</strong>).</p>
+<p>Whenever two models roughly agree on which questions are hard and which are easy (<img src="https://latex.codecogs.com/png.latex?%5Cmathrm%7BCorr%7D(s_A,%20s_B)%20%3E%200">), the shared question difficulty cancels out. That’s common: <a href="https://www.anthropic.com/research/statistical-approach-to-model-evals">Anthropic reports</a> correlations between 0.3 and 0.7 for top models on popular evals. Our two small models came in at 0.25 on RACE-H, 0.33 on DROP and 0.51 on MGSM.</p>
+<p>On clustered benchmarks (DROP, MGSM, RACE-H), apply the cluster formula directly to the paired differences (<strong>paired + clustered</strong>).</p>
 <div class="callout callout-style-default callout-note callout-titled">
 <div class="callout-header d-flex align-content-center">
 <div class="callout-icon-container">
 <i class="callout-icon"></i>
 </div>
 <div class="callout-title-container flex-fill">
-<span class="screen-reader-only">Note</span>A detail for the curious: two small slips in the paper
+<span class="screen-reader-only">Note</span>A detail for the curious: three small slips in the paper
 </div>
 </div>
 <div class="callout-body-container callout-body">
-<p>While checking the worked examples, we spotted two minor slips in the original paper:</p>
+<p>While checking the worked examples, we spotted three minor slips in the original paper. None of them changes its advice:</p>
 <ol type="1">
-<li><strong>Page 8 (Section 4.2):</strong> For two models with <img src="https://latex.codecogs.com/png.latex?U%5B0,1%5D"> scores (<img src="https://latex.codecogs.com/png.latex?%5Cmathrm%7BVar%7D%20=%201/12"> each) and <img src="https://latex.codecogs.com/png.latex?%5Crho%20=%200.5">, the paper states that pairing reduces variance by <img src="https://latex.codecogs.com/png.latex?1/3"> (from <img src="https://latex.codecogs.com/png.latex?1/6"> to <img src="https://latex.codecogs.com/png.latex?1/9">). Exact arithmetic gives <img src="https://latex.codecogs.com/png.latex?1/6%20-%202(1/24)%20=%20%5Cmathbf%7B1/12%7D">—a <strong><img src="https://latex.codecogs.com/png.latex?50%5C%25"></strong> reduction (our simulation gives <img src="https://latex.codecogs.com/png.latex?49.9%5C%25">). The value <img src="https://latex.codecogs.com/png.latex?1/9"> corresponds to <img src="https://latex.codecogs.com/png.latex?%5Crho%20=%201/3">.</li>
+<li><strong>Page 8 (Section 4.2):</strong> For two models with <img src="https://latex.codecogs.com/png.latex?U%5B0,1%5D"> scores (<img src="https://latex.codecogs.com/png.latex?%5Cmathrm%7BVar%7D%20=%201/12"> each) and <img src="https://latex.codecogs.com/png.latex?%5Crho%20=%200.5">, the paper states that pairing reduces variance by <img src="https://latex.codecogs.com/png.latex?1/3"> (from <img src="https://latex.codecogs.com/png.latex?1/6"> to <img src="https://latex.codecogs.com/png.latex?1/9">). Exact arithmetic gives <img src="https://latex.codecogs.com/png.latex?1/6%20-%202(1/24)%20=%20%5Cmathbf%7B1/12%7D">, a <strong><img src="https://latex.codecogs.com/png.latex?50%5C%25"></strong> reduction (our simulation gives <img src="https://latex.codecogs.com/png.latex?49.9%5C%25">). The value <img src="https://latex.codecogs.com/png.latex?1/9"> corresponds to <img src="https://latex.codecogs.com/png.latex?%5Crho%20=%201/3">.</li>
 <li><strong>Page 6 (Section 3.3):</strong> For <img src="https://latex.codecogs.com/png.latex?x_%7BT=1%7D%20%5Csim%20U%5B1/3,%201%5D">, the text writes that <img src="https://latex.codecogs.com/png.latex?x_%7BT=0%7D"> is rounded to a Bernoulli with <img src="https://latex.codecogs.com/png.latex?p%20=%201/4"> (it’s <img src="https://latex.codecogs.com/png.latex?p%20=%203/4">), though the next sentence gives the right mean (<img src="https://latex.codecogs.com/png.latex?3/4">) and variance (<img src="https://latex.codecogs.com/png.latex?3/16">).</li>
+<li><strong>Page 2 (Table 1):</strong> Dreadnought’s HumanEval score is printed as 87.7%, but Table 2 says 86.7%. Only 86.7% matches the stated 3.1-point gap, so that’s the number we used above.</li>
 </ol>
 </div>
 </div>
@@ -353,9 +354,10 @@
 <section id="power-analysis-how-many-questions-do-you-need" class="level2 page-columns page-full">
 <h2 class="anchored" data-anchor-id="power-analysis-how-many-questions-do-you-need">Power analysis: how many questions do you need?</h2>
 <p>Before spending GPU hours on an eval, <strong>power analysis</strong> tells you whether the benchmark is even capable of detecting the effect size you care about.</p>
-<p>Define <img src="https://latex.codecogs.com/png.latex?%5Comega%5E2%20=%20%5Cmathrm%7BVar%7D(x_A%20-%20x_B)"> (the question-level variance of the model gap) and <img src="https://latex.codecogs.com/png.latex?%5Csigma_A%5E2,%20%5Csigma_B%5E2"> (each model’s average conditional variance). To detect a <strong>Minimum Detectable Effect (MDE)</strong> <img src="https://latex.codecogs.com/png.latex?%5Cdelta"> with Type I error <img src="https://latex.codecogs.com/png.latex?%5Calpha"> (usually <img src="https://latex.codecogs.com/png.latex?0.05">) and power <img src="https://latex.codecogs.com/png.latex?1-%5Cbeta"> (usually <img src="https://latex.codecogs.com/png.latex?0.80">), the required number of independent questions is:</p>
+<p>The idea is simple: the smaller the gap you want to detect, and the noisier the comparison, the more questions you need. Halving the gap takes <em>four times</em> as many.</p>
+<p>To write that down, let <img src="https://latex.codecogs.com/png.latex?%5Comega%5E2%20=%20%5Cmathrm%7BVar%7D(x_A%20-%20x_B)"> be how much the gap varies from question to question, and <img src="https://latex.codecogs.com/png.latex?%5Csigma_A%5E2,%20%5Csigma_B%5E2"> each model’s decoding noise, sampled <img src="https://latex.codecogs.com/png.latex?K_A"> and <img src="https://latex.codecogs.com/png.latex?K_B"> times. To detect a <strong>Minimum Detectable Effect (MDE)</strong> <img src="https://latex.codecogs.com/png.latex?%5Cdelta"> with false-alarm rate <img src="https://latex.codecogs.com/png.latex?%5Calpha"> (usually <img src="https://latex.codecogs.com/png.latex?0.05">) and a chance <img src="https://latex.codecogs.com/png.latex?1-%5Cbeta"> of catching a real gap (its <strong>power</strong>, usually <img src="https://latex.codecogs.com/png.latex?0.80">), the required number of independent questions is:</p>
 <p><img src="https://latex.codecogs.com/png.latex?%0An%20=%20%5Cfrac%7B(z_%7B%5Calpha/2%7D%20+%20z_%5Cbeta)%5E2%5C,(%5Comega%5E2%20+%20%5Csigma_A%5E2/K_A%20+%20%5Csigma_B%5E2/K_B)%7D%7B%5Cdelta%5E2%7D%0A"></p>
-<p>Inverting for <img src="https://latex.codecogs.com/png.latex?%5Cdelta"> tells you the smallest difference an existing benchmark of size <img src="https://latex.codecogs.com/png.latex?n"> can reliably detect—and <img src="https://latex.codecogs.com/png.latex?%5Comega%5E2,%20%5Csigma_A%5E2,%20%5Csigma_B%5E2"> can be estimated, on clustered benchmarks too, from pilot resamples (<img src="https://latex.codecogs.com/png.latex?K%20%3E%201">).</p>
+<p>Inverting for <img src="https://latex.codecogs.com/png.latex?%5Cdelta"> tells you the smallest difference an existing benchmark of size <img src="https://latex.codecogs.com/png.latex?n"> can reliably detect. You can estimate <img src="https://latex.codecogs.com/png.latex?%5Comega%5E2,%20%5Csigma_A%5E2,%20%5Csigma_B%5E2"> from pilot resamples (<img src="https://latex.codecogs.com/png.latex?K%20%3E%201">), on clustered benchmarks too.</p>
 <figure class="plot-pair column-body-outset figure" aria-label="Standard error of the model gap by method, and smallest detectable gap by number of questions">
   <div class="plots">
     <div>
@@ -369,7 +371,14 @@
   </div>
   <figcaption><b>Figure 4 · Pair to cut noise, cluster to stay honest, then plan.</b> <i>First panel:</i> standard error of the gap between Qwen3-1.7B and Qwen3-0.6B. Pairing (blue) cuts it sharply compared with unpaired (grey); both are clustered. Pairing without clustering (red) looks better still on DROP and MGSM, but it is too narrow. <i>Second panel:</i> the smallest gap RACE-H can reliably detect, by number of questions. With all 3,498, that is 2.88 points with one sample per question (grey) and 1.94 with next-token probabilities (green).</figcaption>
 </figure>
-<p>Two practical lessons jump out of Figure 4:</p>
+<p><strong>So how many do you need?</strong> To detect a 3-point gap between our two models on RACE-H, about <strong>1,470 questions</strong> with next-token probabilities, or about <strong>3,220</strong> with one sample per question. The paper’s own example lands near 1,000, and Miller suggests that as a minimum size for new evals.</p>
+<p>The same formula can tell you:</p>
+<ul>
+<li>whether a random subset of a big benchmark is enough, which saves money</li>
+<li>how many answers to sample per question</li>
+<li>whether a small benchmark is worth running at all</li>
+</ul>
+<p>Two more practical lessons jump out of Figure 4:</p>
 <ul>
 <li><strong>Pairing pays off a lot.</strong> With clustering done properly on both sides, pairing cuts the variance of the gap by <strong>32%</strong> on RACE-H, <strong>62%</strong> on DROP and <strong>79%</strong> on MGSM. It costs nothing, because both models already answered the same questions.</li>
 <li><strong>You still need to cluster.</strong> On DROP, pairing without clustering gives an error bar of 1.20 points when the honest one is 1.68. On MGSM it’s 1.86 instead of 2.41.</li>
@@ -401,9 +410,54 @@
 </div>
 </div>
 </section>
-<section id="the-results-at-a-glance" class="level2">
-<h2 class="anchored" data-anchor-id="the-results-at-a-glance">The results at a glance</h2>
-
+<section id="so-is-qwen3-1.7b-really-better" class="level2">
+<h2 class="anchored" data-anchor-id="so-is-qwen3-1.7b-really-better">So, is Qwen3-1.7B really better?</h2>
+<p>Yes, on all three benchmarks. Here is everything put together: paired, clustered, with standard errors in brackets.</p>
+<div class="table-scroll">
+<table class="caption-top table">
+<thead>
+<tr class="header">
+<th>Benchmark</th>
+<th style="text-align: right;">Qwen3-0.6B</th>
+<th style="text-align: right;">Qwen3-1.7B</th>
+<th style="text-align: right;">Lead</th>
+<th style="text-align: right;">95% range</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>RACE-H</strong></td>
+<td style="text-align: right;">39.6 (0.5)</td>
+<td style="text-align: right;">70.2 (0.7)</td>
+<td style="text-align: right;">+30.5</td>
+<td style="text-align: right;">+29.2 to +31.9</td>
+</tr>
+<tr class="even">
+<td><strong>DROP</strong></td>
+<td style="text-align: right;">10.7 (1.4)</td>
+<td style="text-align: right;">29.9 (2.3)</td>
+<td style="text-align: right;">+19.2</td>
+<td style="text-align: right;">+15.9 to +22.4</td>
+</tr>
+<tr class="odd">
+<td><strong>MGSM</strong></td>
+<td style="text-align: right;">24.2 (3.4)</td>
+<td style="text-align: right;">38.2 (4.0)</td>
+<td style="text-align: right;">+14.0</td>
+<td style="text-align: right;">+9.3 to +18.7</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>None of the ranges comes near zero, so luck with the questions is not a believable explanation. That’s no surprise for a model nearly three times the size. <strong>The useful part is the width of the ranges.</strong> On RACE-H we know the lead to within about a point and a half. On MGSM it’s closer to five, even though 600 questions sounds like plenty. With error bars like that, a 3-point lead on our MGSM subset could easily have been luck.</p>
+</section>
+<section id="how-to-report-your-own-evals" class="level2">
+<h2 class="anchored" data-anchor-id="how-to-report-your-own-evals">How to report your own evals</h2>
+<p>A few extra numbers let readers judge a result for themselves:</p>
+<ul>
+<li><strong>For each score:</strong> the standard error in brackets, the number of questions, and the number of clusters if questions come in groups.</li>
+<li><strong>For each comparison:</strong> the gap, its 95% range, and the correlation between the two models’ scores.</li>
+</ul>
 </section>
 <section id="cheat-sheet" class="level2">
 <h2 class="anchored" data-anchor-id="cheat-sheet">Cheat sheet</h2>
@@ -418,7 +472,7 @@ Sample SD of question scores divided by <img src="https://latex.codecogs.com/png
 </dd>
 <dt><img src="https://latex.codecogs.com/png.latex?%5Cmathrm%7BSE%7D_%7B%5Cmathrm%7BBernoulli%7D%7D"></dt>
 <dd>
-<img src="https://latex.codecogs.com/png.latex?%5Csqrt%7B%5Cbar%7Bs%7D(1-%5Cbar%7Bs%7D)/n%7D">. Exact for binary <img src="https://latex.codecogs.com/png.latex?%5C%7B0,1%5C%7D"> scores; overly conservative on F1 or probabilities.
+<img src="https://latex.codecogs.com/png.latex?%5Csqrt%7B%5Cbar%7Bs%7D(1-%5Cbar%7Bs%7D)/n%7D">. Exact for binary <img src="https://latex.codecogs.com/png.latex?%5C%7B0,1%5C%7D"> scores; too wide on F1 or probabilities.
 </dd>
 <dt><img src="https://latex.codecogs.com/png.latex?%5Cmathrm%7BSE%7D_%7B%5Cmathrm%7Bclustered%7D%7D"></dt>
 <dd>
@@ -426,7 +480,7 @@ Adds within-cluster residual covariance to <img src="https://latex.codecogs.com/
 </dd>
 <dt>Pooled SE (avoid)</dt>
 <dd>
-Computing SE over all <img src="https://latex.codecogs.com/png.latex?Kn"> resampled answers as if independent. Anti-conservative; coverage collapses as <img src="https://latex.codecogs.com/png.latex?K"> grows.
+Computing SE over all <img src="https://latex.codecogs.com/png.latex?Kn"> resampled answers as if independent. Makes error bars too narrow, and it gets worse as <img src="https://latex.codecogs.com/png.latex?K"> grows.
 </dd>
 </dl>
 </section>
@@ -455,8 +509,8 @@ Minimum Detectable Effect: the smallest true model gap an eval of size <img src=
 <div class="post-tldr">
 <p><strong>The ideas to remember</strong></p>
 <ol type="1">
-<li><strong>Report <img src="https://latex.codecogs.com/png.latex?n"> and <img src="https://latex.codecogs.com/png.latex?%5Cmathrm%7BSE%7D_%7B%5Cmathrm%7BC.L.T.%7D%7D"></strong> on every eval—never <img src="https://latex.codecogs.com/png.latex?%5Cmathrm%7BSE%7D_%7B%5Cmathrm%7BBernoulli%7D%7D"> on fractional metrics like F1 or probabilities.</li>
-<li><strong>Cluster whenever questions share a passage or source problem</strong> (DROP, RACE, MGSM); naive error bars can be 2–3 times too narrow.</li>
+<li><strong>Put an error bar on every score</strong>, and report how many questions it came from. Don’t use <img src="https://latex.codecogs.com/png.latex?%5Cmathrm%7BSE%7D_%7B%5Cmathrm%7BBernoulli%7D%7D"> on fractional scores like F1 or probabilities.</li>
+<li><strong>Use the clustered error bar whenever questions share a passage or source problem</strong> (DROP, RACE, MGSM). The basic one can be 2–3 times too narrow.</li>
 <li><strong>Shrink decoding noise with next-token probabilities or <img src="https://latex.codecogs.com/png.latex?K"> resamples</strong> (averaged per question, never pooled across <img src="https://latex.codecogs.com/png.latex?Kn">).</li>
 <li><strong>Don’t touch the thermostat:</strong> <img src="https://latex.codecogs.com/png.latex?T=0"> can shift your score, and the noise it leaves can’t be averaged away.</li>
 <li><strong>Always pair model comparisons and check your MDE first</strong> before trusting a small benchmark to resolve a 2–3 point gap.</li>
@@ -465,16 +519,17 @@ Minimum Detectable Effect: the smallest true model gap an eval of size <img src=
 </section>
 <section id="back-to-where-we-started" class="level2">
 <h2 class="anchored" data-anchor-id="back-to-where-we-started">Back to where we started</h2>
-<p>Look back at that model release table from the opening paragraph. Now you have a picture behind every number: the bolded <code>+3.1%</code> on a 164-question benchmark isn’t a victory until its paired confidence interval clears zero; a <code>2,500</code>-question multilingual eval really only has <code>250</code> independent clusters; and a greedy <code>T=0</code> score isn’t “cleaner”—it can shift the result, and it’s noisier than next-token probabilities.</p>
+<p>Look back at that model release table from the opening paragraph. Now you have a picture behind every number: the bolded 3.1-point lead on a 164-question benchmark isn’t a victory until its paired confidence interval clears zero; a 2,500-question multilingual eval really has only 250 independent problems; and a greedy <img src="https://latex.codecogs.com/png.latex?T=0"> score isn’t “cleaner”, because it can shift the result and it’s noisier than next-token probabilities.</p>
 <p>Stop bolding noise. Add error bars, pair your models, cluster your passages, and treat your evals like the experiments they are.</p>
 </section>
 <section id="further-reading" class="level2">
 <h2 class="anchored" data-anchor-id="further-reading">Further reading</h2>
 <ul>
-<li><a href="https://arxiv.org/abs/2411.00640">Adding Error Bars to Evals: A Statistical Approach to Language Model Evaluations</a> (Evan Miller, 2024): the primary paper reproduced in this post—short, crystal clear, and full of practical recommendations.</li>
-<li><a href="https://doi.org/10.1093/qje/qjac038">When Should You Adjust Standard Errors for Clustering?</a> (Abadie et al., 2022): the econometrics foundation behind clustered standard errors and cluster-robust inference.</li>
-<li><a href="https://arxiv.org/abs/2010.06595">With Little Power Comes Great Responsibility</a> (Card et al., 2020): an early empirical audit showing how many NLP benchmarks are underpowered for the deltas papers claim.</li>
-<li><a href="https://arxiv.org/abs/2406.10229">Quantifying Variance in Evaluation Benchmarks</a> (Madaan et al., 2024): complementary empirical study of variance across LLM benchmarks and evaluation setups.</li>
+<li><a href="https://arxiv.org/abs/2411.00640">Adding Error Bars to Evals: A Statistical Approach to Language Model Evaluations</a> (Evan Miller, 2024): the primary paper reproduced in this post. It’s short, crystal clear, and full of practical recommendations.</li>
+<li><a href="https://www.anthropic.com/research/statistical-approach-to-model-evals">A statistical approach to model evaluations</a> (Anthropic, 2024): the short official summary of the same paper, with almost no formulas.</li>
+<li><a href="https://doi.org/10.1093/qje/qjac038">When Should You Adjust Standard Errors for Clustering?</a> (Abadie et al., 2022): a closer look at when clustering is needed, and when it isn’t.</li>
+<li><a href="https://arxiv.org/abs/2010.06595">With Little Power Comes Great Responsibility</a> (Card et al., 2020): shows that many NLP experiments are too small to detect the improvements they claim.</li>
+<li><a href="https://arxiv.org/abs/2406.10229">Quantifying Variance in Evaluation Benchmarks</a> (Madaan et al., 2024): measures how much benchmark scores move, for example between training seeds.</li>
 </ul>
 <p><em>All figures come from our own simulations and Qwen3 runs, except the published numbers marked in Figure 2.</em></p>
 
